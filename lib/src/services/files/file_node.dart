@@ -154,6 +154,11 @@ class FileTransferNode {
   // Live download progress for the UI: file sha hex -> (received, total) bytes,
   // updated as a fetch advances and cleared when it ends (total 0 = indeterminate).
   final Map<String, ({int received, int total})> _fetchProgress = {};
+
+  /// Bytes (or a piece) of a fetch landed: [fetchProgress] or
+  /// [pieceProgressFor] moved for this sha256, so a progress bar can redraw
+  /// when something changed instead of asking on a timer.
+  void Function(Uint8List fileHash)? onFetchProgress;
   // Files we advertise, for periodic republish (TTL refresh).
   final Map<String, _Provided> _provided = {};
   // Arbitrary DHT keys we advertise regardless of the file serve-quota (used for
@@ -672,6 +677,7 @@ class FileTransferNode {
     final got = f.receivedBytes;
     if (got > 0) {
       _fetchProgress[_hex(e.fileHash)] = (received: got, total: f.totalBytes);
+      onFetchProgress?.call(e.fileHash);
     }
     if (f.state == FileFetchState.done) {
       _finishFetch(e, f.result, null);
@@ -988,6 +994,7 @@ class FileTransferNode {
               haveCount++;
               peer.served++;
               _pieceProgress[key] = (have: haveCount, total: count);
+              onFetchProgress?.call(fileHash);
             }).whenComplete(() {
               asked.remove(peer);
             });
