@@ -207,6 +207,12 @@ class FileTransferNode {
   /// Whether the host has a path to [destHash] (RnsTransport.hasPath).
   final bool Function(Uint8List destHash)? hasPathForDest;
 
+  /// Completes when the transport holds a path to [destHash], false after
+  /// [within] (RnsTransportClient.awaitPath). What a path request waits on;
+  /// without it the request is sent and nothing waits.
+  final Future<bool> Function(Uint8List destHash, Duration within)?
+      awaitPathForDest;
+
   /// Hardware MTU of the interface a packet to [destHash] would leave on
   /// (RnsTransport.nextHopInterfaceHwMtu). Lets an outbound link offer a larger
   /// link MTU over TCP (link MTU discovery). Null → no discovery (500).
@@ -252,6 +258,7 @@ class FileTransferNode {
     this.nextHopFor,
     this.nextHopForDest,
     this.hasPathForDest,
+    this.awaitPathForDest,
     this.requestPath,
     this.onLinkOpened,
     this.nextHopMtuForDest,
@@ -316,12 +323,13 @@ class FileTransferNode {
           nextHopForDest: nextHopForDest,
           hasPathForDest: hasPathForDest,
           requestPath: requestPath,
+          awaitPathForDest: awaitPathForDest,
           // A path PULL to a provider we resolved via the DHT (whose announce we
           // never heard) must cross to the hub it's attached to and back. 3s is
           // too short on busy/asymmetric public hubs and makes the file link open
-          // unroutable (broadcast) → handshake timeout. Give it ~9s before
+          // unroutable (broadcast) → handshake timeout. Give it 9s before
           // falling back, well within the 12s provider-ready window.
-          maxPolls: 30);
+          pathWait: const Duration(seconds: 9));
 
   /// Learn a peer (from its announce) as a DHT contact.
   void addPeerFromAnnounce(RnsIdentity peer) =>
@@ -950,12 +958,32 @@ class FileTransferNode {
     final deadline = DateTime.now().add(timeout);
     final inFlight = <int, Set<_PieceEntry>>{}; // piece -> peers asked
 
+    // The loop re-plans when a request settles (a piece landed, failed, or
+    // its peer went away: [_closePiecePeer] settles it too), never on a
+    // clock. It used to look again every 20 ms, 50 ms with every peer busy.
+    var changed = Completer<void>();
+    void settle() {
+      if (!changed.isCompleted) changed.complete();
+    }
+
+    Future<void> nextChange() async {
+      final left = deadline.difference(DateTime.now());
+      if (left > Duration.zero) {
+        try {
+          await changed.future.timeout(left);
+        } on TimeoutException {
+          // The deadline: the loop condition ends it.
+        }
+      }
+      changed = Completer<void>();
+    }
+
     try {
       while (haveCount < count && DateTime.now().isBefore(deadline)) {
         final live = peers.where((p) => !p.dead && p.pending == null).toList();
         if (live.isEmpty) {
           if (peers.every((p) => p.dead)) break; // swarm is gone
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await nextChange();
           continue;
         }
 
@@ -1009,11 +1037,12 @@ class FileTransferNode {
               onFetchProgress?.call(fileHash);
             }).whenComplete(() {
               asked.remove(peer);
+              settle();
             });
             if (!endgame) break;
           }
         }
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await nextChange();
       }
     } finally {
       for (final p in peers) {
@@ -1310,7 +1339,8 @@ class FileTransferNode {
         nextHopForDest: nextHopForDest,
         hasPathForDest: hasPathForDest,
         requestPath: requestPath,
-        maxPolls: 10); // ~3s, vs 9s for a file fetch
+        awaitPathForDest: awaitPathForDest,
+        pathWait: const Duration(seconds: 3)); // vs 9s for a file fetch
     // No route resolved → skip. hop==null is AMBIGUOUS (it is also a direct
     // neighbour, HEADER_1), so gate on the path actually existing, not on hop —
     // otherwise we'd wrongly skip a directly-reachable (LAN) DHT contact.

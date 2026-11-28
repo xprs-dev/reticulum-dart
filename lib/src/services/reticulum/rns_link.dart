@@ -206,7 +206,7 @@ class RnsLink {
   /// PATH_REQUEST is a PULL the peer's attached hub answers on our direct link.
   /// Returns the hop (may still be null if the peer is genuinely unreachable).
   ///
-  /// This is the single source of truth for the request-then-poll pattern that
+  /// This is the single source of truth for the request-then-wait pattern that
   /// FileTransferNode and RelayNode both need before opening an initiator link.
   /// (LxmfRouter interleaves its own variant with message resolution and is left
   /// as-is to avoid destabilizing the working message path.)
@@ -227,30 +227,30 @@ class RnsLink {
     Uint8List? Function(Uint8List destHash)? nextHopForDest,
     bool Function(Uint8List destHash)? hasPathForDest,
     void Function(Uint8List destHash)? requestPath,
-    Duration pollInterval = const Duration(milliseconds: 300),
-    int maxPolls = 10,
+    Future<bool> Function(Uint8List destHash, Duration within)?
+        awaitPathForDest,
+    Duration pathWait = const Duration(seconds: 3),
   }) async {
     final destHash = RnsDestination.hash(peer, appName, aspects);
+    // Ask for the path, then wait for the transport to SAY it arrived
+    // ([awaitPathForDest], RnsTransportClient.awaitPath), at most [pathWait].
+    // It used to look again every 300 ms. Without an awaiter there is nothing
+    // to wait on, and the current answer is returned at once.
     if (nextHopForDest != null) {
       // Per-destination routing (correct).
-      var have = hasPathForDest?.call(destHash) ?? false;
+      final have = hasPathForDest?.call(destHash) ?? false;
       if (!have && requestPath != null) {
         requestPath(destHash);
-        for (var i = 0; i < maxPolls && !have; i++) {
-          await Future<void>.delayed(pollInterval);
-          have = hasPathForDest?.call(destHash) ?? false;
-        }
+        await awaitPathForDest?.call(destHash, pathWait);
       }
       return nextHopForDest(destHash); // null = direct neighbour (HEADER_1)
     }
     // Legacy per-identity fallback.
-    var hop = nextHopFor?.call(peer);
+    final hop = nextHopFor?.call(peer);
     if (hop == null && requestPath != null) {
       requestPath(destHash);
-      for (var i = 0; i < maxPolls && hop == null; i++) {
-        await Future<void>.delayed(pollInterval);
-        hop = nextHopFor?.call(peer);
-      }
+      await awaitPathForDest?.call(destHash, pathWait);
+      return nextHopFor?.call(peer);
     }
     return hop;
   }
@@ -267,8 +267,9 @@ class RnsLink {
     bool Function(Uint8List destHash)? hasPathForDest,
     void Function(Uint8List destHash)? requestPath,
     int Function(Uint8List destHash)? nextHopMtuForDest,
-    Duration pollInterval = const Duration(milliseconds: 300),
-    int maxPolls = 10,
+    Future<bool> Function(Uint8List destHash, Duration within)?
+        awaitPathForDest,
+    Duration pathWait = const Duration(seconds: 3),
   }) async {
     final link = await initiator(destinationIdentity, appName, aspects);
     link.nextHop = await ensurePath(
@@ -279,8 +280,8 @@ class RnsLink {
       nextHopForDest: nextHopForDest,
       hasPathForDest: hasPathForDest,
       requestPath: requestPath,
-      pollInterval: pollInterval,
-      maxPolls: maxPolls,
+      awaitPathForDest: awaitPathForDest,
+      pathWait: pathWait,
     );
     // Link MTU discovery: offer the next-hop interface's HW MTU (now that the
     // path is resolved) so [buildRequest] signals a larger link MTU on TCP.

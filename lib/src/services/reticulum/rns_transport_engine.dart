@@ -92,6 +92,11 @@ class RnsTransportClient implements RnsInterfaceRegistry {
     _iso?.kill(priority: Isolate.immediate);
     _iso = null;
     _cmd = null;
+    final waiting = [for (final l in _pathWaiters.values) ...l];
+    _pathWaiters.clear();
+    for (final w in waiting) {
+      if (!w.done.isCompleted) w.done.complete(false);
+    }
   }
 
   void _onEngineMessage(Object? msg, Completer<void> ready) {
@@ -142,6 +147,7 @@ class RnsTransportClient implements RnsInterfaceRegistry {
         while (_pathMirror.length > _mirrorCap) {
           _pathMirror.remove(_pathMirror.keys.first);
         }
+        _wakePathWaiters(key, _pathMirror[key]!);
       case 'pathreq':
         try {
           onPathRequest?.call(msg[1] as Uint8List);
@@ -295,6 +301,51 @@ class RnsTransportClient implements RnsInterfaceRegistry {
 
   RnsPathEntry? pathFor(Uint8List destHash) => _pathMirror[_hex(destHash)];
   bool hasPath(Uint8List destHash) => _pathMirror.containsKey(_hex(destHash));
+
+  final Map<String, List<_PathWaiter>> _pathWaiters = {};
+
+  /// Completes true as soon as a path to [destHash] is held that satisfies
+  /// [until] (any path when null): at once if one already is, else when the
+  /// engine reports one. False when [within] passes first.
+  ///
+  /// This is the event the "request a path, then look again every few hundred
+  /// ms" loops were waiting for (docs/performance.md 8.31). It does not ask
+  /// for the path: call [requestPath] first, as before.
+  Future<bool> awaitPath(Uint8List destHash, Duration within,
+      {bool Function(RnsPathEntry e)? until}) {
+    final key = _hex(destHash);
+    final held = _pathMirror[key];
+    if (held != null && (until == null || until(held))) {
+      return Future.value(true);
+    }
+    final w = _PathWaiter(until);
+    (_pathWaiters[key] ??= []).add(w);
+    w.deadline = Timer(within, () {
+      final list = _pathWaiters[key];
+      list?.remove(w);
+      if (list != null && list.isEmpty) _pathWaiters.remove(key);
+      if (!w.done.isCompleted) w.done.complete(false);
+    });
+    return w.done.future;
+  }
+
+  void _wakePathWaiters(String key, RnsPathEntry e) {
+    final list = _pathWaiters[key];
+    if (list == null) return;
+    for (final w in [...list]) {
+      bool ok;
+      try {
+        ok = w.until == null || w.until!(e);
+      } catch (_) {
+        ok = false;
+      }
+      if (!ok) continue;
+      list.remove(w);
+      w.deadline?.cancel();
+      if (!w.done.isCompleted) w.done.complete(true);
+    }
+    if (list.isEmpty) _pathWaiters.remove(key);
+  }
   int get pathCount => _pathMirror.length;
 
   Uint8List? nextHopForIdentity(RnsIdentity identity) {
@@ -333,6 +384,14 @@ class RnsTransportClient implements RnsInterfaceRegistry {
 
   static String _hex(List<int> b) =>
       b.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
+}
+
+/// One caller of [RnsTransportClient.awaitPath].
+class _PathWaiter {
+  _PathWaiter(this.until);
+  final bool Function(RnsPathEntry e)? until;
+  final Completer<bool> done = Completer<bool>();
+  Timer? deadline;
 }
 
 // ── engine isolate ───────────────────────────────────────────────────────────

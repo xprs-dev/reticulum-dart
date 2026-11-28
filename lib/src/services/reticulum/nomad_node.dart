@@ -41,6 +41,12 @@ class NomadNode {
   final Uint8List? Function(RnsIdentity peer)? nextHopFor;
   final Uint8List? Function(Uint8List destHash)? nextHopForDest;
   final bool Function(Uint8List destHash)? hasPathForDest;
+
+  /// Completes when the transport holds a path to [destHash], false after
+  /// [within] (RnsTransportClient.awaitPath). What a path request waits on;
+  /// without it the request is sent and nothing waits.
+  final Future<bool> Function(Uint8List destHash, Duration within)?
+      awaitPathForDest;
   final void Function(Uint8List destHash)? requestPath;
   final int Function(Uint8List destHash)? nextHopMtuForDest;
   final void Function(String msg)? log;
@@ -53,6 +59,7 @@ class NomadNode {
     this.nextHopFor,
     this.nextHopForDest,
     this.hasPathForDest,
+    this.awaitPathForDest,
     this.requestPath,
     this.nextHopMtuForDest,
     this.log,
@@ -78,7 +85,8 @@ class NomadNode {
         nextHopForDest: nextHopForDest,
         hasPathForDest: hasPathForDest,
         requestPath: requestPath,
-        maxPolls: 30);
+        awaitPathForDest: awaitPathForDest,
+        pathWait: const Duration(seconds: 9));
     link.offerMtu(nextHopMtuForDest?.call(link.destHash) ?? kRnsMtu);
     // RNS request wire format: msgpack([time_seconds, path_hash(16), data]).
     final pathHash = RnsCrypto.truncatedHash(utf8.encode(path));

@@ -244,6 +244,7 @@ class RnsRequestClient {
     required this.send,
     this.nextHopForDest,
     this.hasPathForDest,
+    this.awaitPathForDest,
     this.requestPath,
     this.nextHopMtuForDest,
     this.log,
@@ -255,6 +256,12 @@ class RnsRequestClient {
   final void Function(Uint8List raw) send;
   final Uint8List? Function(Uint8List destHash)? nextHopForDest;
   final bool Function(Uint8List destHash)? hasPathForDest;
+
+  /// Completes when the transport holds a path to [destHash], false after
+  /// [within] (RnsTransportClient.awaitPath). What a path request waits on;
+  /// without it the request is sent and nothing waits.
+  final Future<bool> Function(Uint8List destHash, Duration within)?
+      awaitPathForDest;
   final void Function(Uint8List destHash)? requestPath;
   final int Function(Uint8List destHash)? nextHopMtuForDest;
   final void Function(String msg)? log;
@@ -279,7 +286,8 @@ class RnsRequestClient {
           hasPathForDest: hasPathForDest,
           requestPath: requestPath,
           nextHopMtuForDest: nextHopMtuForDest,
-          maxPolls: 60);
+          awaitPathForDest: awaitPathForDest,
+          pathWait: const Duration(seconds: 18));
       _link = link;
       _pipe = _LinkPipe(link, send, _onResponse);
       send(link.buildRequest().pack());

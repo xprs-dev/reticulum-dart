@@ -57,6 +57,12 @@ class RelayNode {
   /// see RnsLink.ensurePath). Prefer these over [nextHopFor].
   final Uint8List? Function(Uint8List destHash)? nextHopForDest;
   final bool Function(Uint8List destHash)? hasPathForDest;
+
+  /// Completes when the transport holds a path to [destHash], false after
+  /// [within] (RnsTransportClient.awaitPath). What a path request waits on;
+  /// without it the request is sent and nothing waits.
+  final Future<bool> Function(Uint8List destHash, Duration within)?
+      awaitPathForDest;
   /// Pull a transport path to a peer we know by identity but have no cached route
   /// to (its announce was never flooded to us on busy hubs), so a relay query
   /// link is routable. See FileTransferNode.requestPath.
@@ -159,6 +165,7 @@ class RelayNode {
     this.nextHopFor,
     this.nextHopForDest,
     this.hasPathForDest,
+    this.awaitPathForDest,
     this.requestPath,
     this.spam,
     this.onEvent,
@@ -380,7 +387,8 @@ class RelayNode {
           nextHopFor: nextHopFor,
           nextHopForDest: nextHopForDest,
           hasPathForDest: hasPathForDest,
-          requestPath: requestPath);
+          requestPath: requestPath,
+          awaitPathForDest: awaitPathForDest);
 
   Future<RelayFrame?> _request(RnsIdentity relay, Uint8List reqBytes,
       {required Duration timeout}) async {

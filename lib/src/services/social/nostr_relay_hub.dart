@@ -523,6 +523,7 @@ class NostrRelayHub {
   // posting right now are exactly the authors whose profiles arrive.
 
   String? _fireSub; // the internal relay subscription
+  Completer<void>? _subscriberArrived; // a refresh waiting for a subscriber
   final Set<String> _fireSubscribers = {}; // ids the wapp/host drains
   FirehoseFilter? _fireFilter;
 
@@ -572,6 +573,9 @@ class NostrRelayHub {
     _fireTeardownTimer?.cancel(); // a rebuild resubscribing — keep the machinery
     _fireTeardownTimer = null;
     _fireSubscribers.add(subId);
+    final arrived = _subscriberArrived;
+    _subscriberArrived = null;
+    if (arrived != null && !arrived.isCompleted) arrived.complete();
     _inbox[subId] = Queue<NostrEvent>();
     _seen[subId] = <String>{};
     _fireBatchMeta[subId] = <String, Map<String, dynamic>>{};
@@ -1481,8 +1485,15 @@ class NostrRelayHub {
     // A tab change and a pull gesture can arrive in adjacent frames. Give the
     // wapp's activity_refresh command a short window to reopen its firehose
     // subscriber instead of completing with zero before that command runs.
-    for (var i = 0; i < 50 && _fireSubscribers.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+    // Up to 5 s, woken by the subscribe itself ([_subscriberArrived]) rather
+    // than a look every 100 ms.
+    if (_fireSubscribers.isEmpty) {
+      final arrived = _subscriberArrived ??= Completer<void>();
+      try {
+        await arrived.future.timeout(const Duration(seconds: 5));
+      } on TimeoutException {
+        // Nobody came: the batch below says so and returns zero.
+      }
     }
     return _requestFirehoseBatch(n: n, mode: 'manual');
   }

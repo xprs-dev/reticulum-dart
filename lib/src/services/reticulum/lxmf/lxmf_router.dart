@@ -108,6 +108,12 @@ class LxmfRouter {
   /// identity of an inbound message when we never heard the sender's announce.
   final void Function(Uint8List destHash)? requestPath;
 
+  /// Completes when the transport holds a path to [destHash] (its announce,
+  /// and so its identity, came with it), false after [within]
+  /// (RnsTransportClient.awaitPath). What a path request waits on.
+  final Future<bool> Function(Uint8List destHash, Duration within)?
+      awaitPathForDest;
+
   /// Tell the transport that the path we just routed on did not deliver.
   ///
   /// Without this the router retries into the same dead route forever: the
@@ -237,6 +243,7 @@ class LxmfRouter {
     this.onMessage,
     this.log,
     this.requestPath,
+    this.awaitPathForDest,
     this.acceptUnverified,
   });
 
@@ -521,11 +528,10 @@ class LxmfRouter {
       // its identity and verify the signature, then retry briefly.
       log?.call('lxmf: unknown source — requesting its path to verify');
       requestPath!(m.sourceHash);
-      final deadline = DateTime.now().add(const Duration(seconds: 12));
-      while (src == null && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        src = identityForDest?.call(m.sourceHash);
-      }
+      // Up to 12 s, as before, but woken by the path's arrival rather than a
+      // look every 300 ms.
+      await awaitPathForDest?.call(m.sourceHash, const Duration(seconds: 12));
+      src = identityForDest?.call(m.sourceHash);
     }
     if (src == null) {
       // Source unresolvable. If the payload self-authenticates at the app layer
@@ -731,11 +737,8 @@ class LxmfRouter {
       _pullUnreachableAt[key] = nowMs;
       if (requestPath != null) {
         requestPath!(propDestHash);
-        final deadline = DateTime.now().add(const Duration(seconds: 12));
-        while (rid == null && DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-          rid = identityForDest?.call(propDestHash);
-        }
+        await awaitPathForDest?.call(propDestHash, const Duration(seconds: 12));
+        rid = identityForDest?.call(propDestHash);
       }
     } else {
       _pullUnreachableAt.remove(key); // reachable again
