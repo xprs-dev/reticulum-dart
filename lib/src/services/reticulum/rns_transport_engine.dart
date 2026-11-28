@@ -467,9 +467,12 @@ Future<void> _engineBody(SendPort toMain) async {
   // clock that swept the whole table for what had changed: 360 wake-ups an
   // hour on a phone in a pocket, for paths that change a few times a day.
   // Now a changed path is marked by the transport ([RnsTransport.onPathChanged])
-  // and the batch is posted [pathFlushAfter] later, one post per burst; with
-  // nothing changing, nothing wakes. A path upgrade that lands ten seconds
-  // late is still a path upgrade.
+  // and the batch is posted [pathFlushAfter] later, one post per burst, and
+  // never sooner than [pathFlushGap] after the last post, so an announce
+  // flood is at most one post per gap. With nothing changing, nothing wakes.
+  // (It was posted a flat ten seconds after the first change, which made a
+  // repointed path later than the old sweep had: a Global message to the
+  // next archiver took 10 s at best on the three-station bench, 4 s before.)
   //
   // Stats are counters for the status pages: they ride each path post (the
   // moments something is happening) and a once-a-minute pass, which posts
@@ -497,11 +500,22 @@ Future<void> _engineBody(SendPort toMain) async {
     toMain.send(stats);
   }
 
-  const pathFlushAfter = Duration(seconds: 10);
+  const pathFlushAfter = Duration(milliseconds: 250);
+  const pathFlushGap = Duration(seconds: 2);
   final changed = <String, RnsPathEntry>{};
   Timer? pathFlush;
+  var lastFlushMs = 0;
+  Duration nextFlushIn() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final gapLeft = lastFlushMs + pathFlushGap.inMilliseconds - now;
+    return gapLeft > pathFlushAfter.inMilliseconds
+        ? Duration(milliseconds: gapLeft)
+        : pathFlushAfter;
+  }
+
   void flushPaths() {
     pathFlush = null;
+    lastFlushMs = DateTime.now().millisecondsSinceEpoch;
     var pushed = 0;
     for (final key in changed.keys.toList()) {
       pushPath(changed.remove(key)!);
@@ -509,12 +523,12 @@ Future<void> _engineBody(SendPort toMain) async {
     }
     postStats();
     // What a flood left over goes in the next batch; an empty set arms nothing.
-    if (changed.isNotEmpty) pathFlush = Timer(pathFlushAfter, flushPaths);
+    if (changed.isNotEmpty) pathFlush = Timer(nextFlushIn(), flushPaths);
   }
 
   transport.onPathChanged = (e) {
     changed[RnsTransportClient._hex(e.destHash)] = e;
-    pathFlush ??= Timer(pathFlushAfter, flushPaths);
+    pathFlush ??= Timer(nextFlushIn(), flushPaths);
   };
   Timer.periodic(const Duration(minutes: 1), (_) => postStats());
 
