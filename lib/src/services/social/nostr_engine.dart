@@ -603,12 +603,12 @@ class _Engine {
   final Set<String> _profSent = {};
   bool _myFollowsSub = false; // subscribed my kind-3 yet
   Set<String>? _myFollowsSent; // last contact-list set sent to main
-  Timer? _timer;
-  int _tickN = 0;
+  Timer? _timer; // the one pending drain, armed by [_kick]
+  Timer? _minute; // the once-a-minute pass ([_onMinute])
+  bool _closed = false;
   int _handoffBatches = 0;
   int _handoffEvents = 0;
   int _handoffLogMs = 0;
-  int _healthTick = 0;
   bool _ok = false;
 
   _Engine(
@@ -636,14 +636,17 @@ class _Engine {
           if (e.kind == NostrEventKind.contacts && e.pubkey == selfPub) {
             _myFollowsDirty = true;
           }
+          _kick();
         },
       );
+      _hub.onActivity = _kick;
       // ignore: discarded_futures
       _hub.selfPubkey = selfPub;
       _hub.init();
       _ok = true;
       _sendStoredProfiles(); // hydrate the UI's profile index from disk
-      _scheduleTick();
+      _kick();
+      _minute = Timer.periodic(const Duration(minutes: 1), (_) => _onMinute());
     } catch (e) {
       // A dead engine used to be SILENT — no relay ever connected and the feed
       // was simply empty forever, with nothing in the log to say why. Say it.
@@ -791,8 +794,14 @@ class _Engine {
         case 'fetchReplies':
           _sendReplies('${c['id']}');
         case 'close':
+          _closed = true;
           _timer?.cancel();
+          _minute?.cancel();
+          _notifDue?.cancel();
       }
+      // A command may change what a pass would send (a relay switched, a
+      // subscription opened, an event asked for): one pass, shortly.
+      _kick();
     } catch (_) {}
   }
 
@@ -852,58 +861,56 @@ class _Engine {
     toMain.send({'snap': 'myFollows', 'pubs': pubs.toList()});
   }
 
-  // ── Cadence is a battery setting, not a freshness setting ────────────────
+  // ── Drained when something happened, not on a clock ──────────────────────
   //
-  // The tick ran at 400ms unconditionally. On a phone with no network that is
-  // 150 wake-ups a minute to drain subscriptions nothing is filling and to run
-  // a whole-table store join for notifications that cannot have changed —
-  // measured at 98% of a core on a device with Bluetooth as its only interface,
-  // with the log showing nothing but failed DNS lookups.
-  //
-  // So the fast cadence is earned: it applies while a relay socket is actually
-  // up. With every relay down the engine drops to a slow beat, and the FIRST
-  // thing that changes (a socket connecting) restores it immediately.
-  static const Duration _tickFast = Duration(milliseconds: 400);
-  static const Duration _tickIdle = Duration(seconds: 5);
-  Duration _tickEvery = _tickFast;
+  // The tick ran at 400ms unconditionally, then at 400ms while relay frames
+  // arrived and 5 s otherwise: 720 wake-ups an hour on a phone with nothing to
+  // drain, 9,000 with a feed open. Every input it handles already says when it
+  // changes: a relay frame or a buffered event ([NostrRelayHub.onActivity]), a
+  // stored event (onStored), a relay connecting or dropping (onActivity too).
+  // Each arms ONE drain [_drainAfter] later, so a burst of frames is one pass,
+  // and a pass that leaves work behind (a capped drain, capped profile
+  // lookups) arms the next. Silence arms nothing. What changes only by time
+  // passing (profile misses due for a re-look, the health log) rides the
+  // minute pass.
+  static const Duration _drainAfter = Duration(milliseconds: 400);
 
   /// Something was stored since the last notifications join. Starts true so the
   /// first pass after launch always runs.
   bool _storedSinceNotif = true;
 
-  void _scheduleTick() {
-    _timer?.cancel();
-    _timer = Timer.periodic(_tickEvery, (_) => _tick());
-  }
+  /// The notifications join is a whole-table store query: at most this often.
+  static const int _notifGapMs = 10 * 1000;
+  int _notifAtMs = 0;
+  Timer? _notifDue;
+  String _relaysSent = '';
 
-  /// How long after the last inbound frame the fast cadence is still worth it.
-  /// Generous: a live firehose delivers constantly, so this only expires when
-  /// the network really has nothing for us.
-  static const Duration _busyFor = Duration(seconds: 30);
-
-  /// Move between the two cadences, paced by TRAFFIC rather than by socket
-  /// state. "A relay is connected" was useless: the app hosts its own local
-  /// relay, permanently connected and permanently silent, so a phone with no
-  /// network still looked busy and kept the 400ms tick.
-  void _retuneTick() {
-    final busy = _hub.relayTrafficSince(_busyFor);
-    final want = busy ? _tickFast : _tickIdle;
-    if (want == _tickEvery) return;
-    _tickEvery = want;
-    _scheduleTick();
-    toMain.send({
-      'log':
-          'NOSTR: engine tick -> ${want.inMilliseconds}ms '
-          '(${busy ? "frames arriving" : "no relay traffic for 30s"})',
+  /// Something happened: drain once, shortly.
+  void _kick() {
+    if (_closed || !_ok) return;
+    _timer ??= Timer(_drainAfter, () {
+      _timer = null;
+      _tick();
     });
   }
 
+  /// What changes only by time passing.
+  void _onMinute() {
+    // relayHealth() drains the frame counters: computed only when logged, or
+    // the reporter eats the evidence it is reporting.
+    final health = _hub.relayHealth();
+    if (health.isNotEmpty) toMain.send({'log': 'relays: $health'});
+    _kick(); // profile misses past their retry window, a notifications join
+  }
+
   void _tick() {
-    _tickN++;
-    _retuneTick();
-    // Relay statuses change on the order of seconds, not 400ms.
-    if (_tickN % 5 == 0) {
-      toMain.send({'snap': 'relays', 'json': _hub.relaysJson()});
+    var more = false; // work left for another pass
+    // Relay statuses: sent when they differ from what main last saw.
+    final relays = _hub.relaysJson();
+    final relaysSig = jsonEncode(relays);
+    if (relaysSig != _relaysSent) {
+      _relaysSent = relaysSig;
+      toMain.send({'snap': 'relays', 'json': relays});
     }
 
     _syncMyFollows();
@@ -931,6 +938,7 @@ class _Engine {
         _handoffEvents += evs.length;
         toMain.send({'snap': 'events', 'subId': sub, 'events': evs});
       }
+      if (_hub.hasBuffered(sub)) more = true;
     }
 
     // Notifications, straight from the store — they outlive the process and the
@@ -945,7 +953,23 @@ class _Engine {
     // …and only when something actually landed since the last run. The join is
     // over the whole events table; re-running it against an unchanged table is
     // the "work redone forever" pattern this file has been bitten by before.
-    if (selfPub != null && _tickN % 25 == 0 && _storedSinceNotif) {
+    final notifNow = DateTime.now().millisecondsSinceEpoch;
+    if (selfPub != null &&
+        _storedSinceNotif &&
+        notifNow - _notifAtMs < _notifGapMs) {
+      // Too soon after the last join: one more pass once it is allowed.
+      _notifDue ??= Timer(
+        Duration(milliseconds: _notifGapMs - (notifNow - _notifAtMs)),
+        () {
+          _notifDue = null;
+          _kick();
+        },
+      );
+    }
+    if (selfPub != null &&
+        _storedSinceNotif &&
+        notifNow - _notifAtMs >= _notifGapMs) {
+      _notifAtMs = notifNow;
       _storedSinceNotif = false;
       final notifs = _hub.myNotifications(limit: 100);
       final sig = notifs.isEmpty ? '' : '${notifs.length}:${notifs.first.id}';
@@ -976,16 +1000,8 @@ class _Engine {
     }
 
     // What the quality gate kept, held and dropped, by reason. Without this,
-    // "the All tab looks empty" is unanswerable except by guesswork.
-    // Compute it ONLY when we are about to log it: relayHealth() drains the
-    // frame counters, so calling it every 400ms tick and printing every 30th
-    // reported the last 400ms and always said zero. The reporter must not eat
-    // the evidence it is reporting.
-    if (_healthTick++ % 75 == 0) {
-      final health = _hub.relayHealth();
-      if (health.isNotEmpty) toMain.send({'log': 'relays: $health'});
-    }
-
+    // "the All tab looks empty" is unanswerable except by guesswork. (The
+    // relays' health line is the minute pass's, [_onMinute].)
     final fh = _hub.drainFirehoseStats();
     if (fh.values.any((v) => v > 0)) {
       toMain.send({'snap': 'fhstats', 'stats': fh});
@@ -1024,7 +1040,10 @@ class _Engine {
       if (retryAt != null && nowMs - retryAt < _profMissRetryMs) continue;
       // Bound the work of any single tick, so a big backlog is spread out
       // instead of stalling the engine in one go.
-      if (looked >= _profLookupsPerTick) break;
+      if (looked >= _profLookupsPerTick) {
+        more = true; // the rest on the next pass
+        break;
+      }
       looked++;
       final p = _profileMap(pub);
       if (p.isNotEmpty && p['name'] != null) {
@@ -1038,6 +1057,7 @@ class _Engine {
     if (profEntries.isNotEmpty) {
       toMain.send({'snap': 'profiles', 'entries': profEntries});
     }
+    if (more) _kick();
   }
 
   // pubkey -> when we last looked for its (absent) kind-0 profile.

@@ -30,6 +30,7 @@ import 'dht/provider_record.dart';
 import 'file_transfer.dart';
 import 'partial_store.dart';
 import '../../util/npd.dart';
+import '../../util/stall_watch.dart';
 import 'serve_quota.dart';
 
 const String kFilesApp = 'xprs';
@@ -49,7 +50,9 @@ class _FetchEntry {
   FileFetchSession? fetch; // null until the link is active
   Uint8List? rttRaw; // our LRRTT (re-sent if the responder re-proofs)
   Timer? timeout;
-  Timer? retry; // periodic stall-recovery (re-request missing parts)
+  Timer? handshake; // one-shot: the link never came up in time
+  StallWatch? stall; // stall recovery while bytes are due
+  int lastGot = -1; // receivedBytes at the last progress
   Duration baseTimeout = const Duration(minutes: 20);
   // Resume bookkeeping: whether this attempt started in resume mode, whether we
   // already fell back to a full fetch on this link, and a serial chain so
@@ -67,7 +70,7 @@ class _PieceEntry {
   Uint8List? rttRaw;
   Completer<bool>? ready; // completes when the link handshake finishes
   Completer<void>? pending; // completes when the current request settles
-  Timer? retry;
+  StallWatch? stall; // re-requests missing parts while a request is silent
   bool dead = false;
   int served = 0; // pieces this peer actually delivered (for a fair ranking)
   _PieceEntry(this.link, this.session);
@@ -556,7 +559,7 @@ class FileTransferNode {
     // copy and mis-set the link's interface — sending our GET_FILE there, where
     // it's lost. Pinning up front keeps all our link DATA on the fast path.
     onLinkOpened?.call(link.linkId!, link.destHash);
-    const tick = Duration(seconds: 4);
+    const quiet = Duration(seconds: 4);
     // Per-attempt handshake budget (~32s); [fetch] retries with a fresh link.
     const maxHandshakeStalls = 8;
     // Once bytes are flowing, tolerate long no-progress gaps: over a lossy,
@@ -564,44 +567,42 @@ class FileTransferNode {
     // between visible byte advances (slow segment transitions, HMU round-trips,
     // a Wi-Fi blip). Reference RNS scales its part timeout by the link's
     // measured throughput; we approximate that with a generous fixed budget
-    // (~5 min of dead air) and re-request every tick to drive recovery.
+    // (~5 min of dead air) and re-request after each [quiet] window without bytes to drive
+    // recovery.
     const maxTransferStalls = 75;
-    var lastSeen = -1;
-    var stalls = 0;
-    var probeTicks = 0;
-    entry.retry = Timer.periodic(tick, (_) {
+    // The handshake has one deadline; the transfer has a silence deadline,
+    // pushed back by every packet that brings bytes ([_onFetchPacket]) and
+    // started when the session is ([_startSession], [_restartFull]). Neither
+    // runs a clock for the life of the fetch.
+    entry.handshake = Timer(quiet * (maxHandshakeStalls + 1), () {
+      if (entry.fetch == null && !entry.done.isCompleted) {
+        entry.done.complete(null); // handshake never completed -> retry
+      }
+    });
+    entry.stall = StallWatch(quiet, (stalls) {
       final f = entry.fetch;
-      if (f == null) {
-        if (++stalls > maxHandshakeStalls && !entry.done.isCompleted) {
-          entry.done.complete(null); // handshake never completed -> retry
-        }
+      if (f == null || entry.done.isCompleted) {
+        entry.stall?.stop();
         return;
       }
       // Resume probe: a provider that predates GET_FILE_FROM never advertises a
       // segment for our resume request. After ~8s of silence, fall back to a full
       // fetch on the same (still-active) link instead of stalling for minutes.
       if (entry.resumeUsed && !entry.restartedFull && f.totalBytes == 0) {
-        if (++probeTicks >= 2) {
+        if (stalls >= 2) {
           log?.call('files: resume not answered, full fetch ${_hex(fileHash)}');
           // ignore: discarded_futures
           _restartFull(entry);
-          return;
         }
-      }
-      final got = f.receivedBytes;
-      if (got != lastSeen) {
-        lastSeen = got; // progress (any rate) — keep going
-        stalls = 0;
         return;
       }
-      // No byte progress this tick — log the receiver state to diagnose stalls.
-      log?.call('fetch stall tick ${stalls + 1}: ${f.debugState}');
-      if (++stalls > maxTransferStalls) {
-        if (!entry.done.isCompleted) {
-          log?.call('files: fetch stalled ($maxTransferStalls dead ticks) '
-              '${_hex(fileHash)}');
-          entry.done.complete(null);
-        }
+      // No byte progress for a tick — log the receiver state to diagnose stalls.
+      log?.call('fetch stall tick $stalls: ${f.debugState}');
+      if (stalls > maxTransferStalls) {
+        log?.call('files: fetch stalled ($maxTransferStalls dead ticks) '
+            '${_hex(fileHash)}');
+        entry.stall?.stop();
+        entry.done.complete(null);
         return;
       }
       // Re-request the still-missing parts (retry() also shrinks the window).
@@ -612,7 +613,8 @@ class FileTransferNode {
     send(req.pack());
     final result = await entry.done.future;
     entry.timeout?.cancel();
-    entry.retry?.cancel();
+    entry.handshake?.cancel();
+    entry.stall?.stop();
     _fetch.remove(id);
     if (result != null && partialStore != null) {
       // Whole file in hand — drop any partial (after pending segment writes flush).
@@ -675,6 +677,10 @@ class FileTransferNode {
       send(out.pack());
     }
     final got = f.receivedBytes;
+    if (got != e.lastGot) {
+      e.lastGot = got;
+      e.stall?.progress();
+    }
     if (got > 0) {
       _fetchProgress[_hex(e.fileHash)] = (received: got, total: f.totalBytes);
       onFetchProgress?.call(e.fileHash);
@@ -710,6 +716,9 @@ class FileTransferNode {
     final f = FileFetchSession(e.link, e.fileHash,
         resume: resume, onSegment: _segmentPersister(e));
     e.fetch = f;
+    e.handshake?.cancel();
+    e.lastGot = -1;
+    e.stall?.start();
     send(f.start().pack());
   }
 
@@ -728,6 +737,9 @@ class FileTransferNode {
     final f =
         FileFetchSession(e.link, e.fileHash, onSegment: _segmentPersister(e));
     e.fetch = f;
+    e.handshake?.cancel();
+    e.lastGot = -1;
+    e.stall?.start();
     send(f.start().pack());
   }
 
@@ -1044,14 +1056,17 @@ class FileTransferNode {
     peer.pending = c;
     peer.session.result = null;
     send(peer.session.askRange(offset, len).pack());
+    peer.stall?.start();
     try {
       await c.future.timeout(const Duration(seconds: 90));
     } on TimeoutException {
       // A peer that goes quiet on a piece is not a source right now. It is not
       // necessarily a liar, so it stays in the swarm — but this piece is re-issued.
+      peer.stall?.stop();
       peer.pending = null;
       return null;
     }
+    peer.stall?.stop();
     peer.pending = null;
     final bytes = peer.session.result;
     peer.session.result = null;
@@ -1077,10 +1092,14 @@ class FileTransferNode {
     entry.ready = ready;
     send(req.pack());
 
-    // Stall recovery while a range is in flight (re-request missing parts).
-    entry.retry = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (entry.dead) return;
-      if (entry.pending == null) return;
+    // Stall recovery while a request is out: after 4 s with nothing from the
+    // peer, re-request the missing parts. Started with each request, pushed
+    // back by each packet ([_onPiecePacket]), stopped when it settles.
+    entry.stall = StallWatch(const Duration(seconds: 4), (_) {
+      if (entry.dead || entry.pending == null) {
+        entry.stall?.stop();
+        return;
+      }
       for (final out in entry.session.retry()) {
         send(out.pack());
       }
@@ -1101,12 +1120,14 @@ class FileTransferNode {
     final c = Completer<void>();
     entry.pending = c;
     send(entry.session.askHave(pieceSize).pack());
+    entry.stall?.start();
     try {
       await c.future.timeout(const Duration(seconds: 30));
     } on TimeoutException {
       _closePiecePeer(entry);
       return null;
     }
+    entry.stall?.stop();
     entry.pending = null;
     final mask = entry.session.mask;
     if (mask == null || mask.isEmpty) {
@@ -1143,6 +1164,7 @@ class FileTransferNode {
       if (e.rttRaw != null && e.session.receivedBytes == 0) send(e.rttRaw!);
       return;
     }
+    e.stall?.progress();
     for (final out in e.session.onPacket(p)) {
       send(out.pack());
     }
@@ -1155,7 +1177,7 @@ class FileTransferNode {
 
   void _closePiecePeer(_PieceEntry e) {
     e.dead = true;
-    e.retry?.cancel();
+    e.stall?.stop();
     final c = e.pending;
     if (c != null && !c.isCompleted) c.complete();
     final id = e.link.linkId;

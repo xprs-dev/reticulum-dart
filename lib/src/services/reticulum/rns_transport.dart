@@ -685,6 +685,10 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// Called (rate-limited) with the requested destination hash of an inbound
   /// path request. The host answers by re-announcing when the dest is its own.
   void Function(Uint8List destHash)? onPathRequest;
+
+  /// A path was learned, replaced or repointed. The transport isolate mirrors
+  /// paths to the main isolate on this, not by sweeping the table on a clock.
+  void Function(RnsPathEntry e)? onPathChanged;
   int _lastPathAnswerMs = 0;
   final Random _rng = Random.secure();
 
@@ -950,6 +954,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       e.nextHop = newNextHop;
       e.hops = newHops;
       e.updatedMs = nowMs;
+      onPathChanged?.call(e);
     }
   }
 
@@ -1036,6 +1041,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       updatedMs: nowMs,
       announceData: transportId != null ? p.data : existing.announceData,
     );
+    onPathChanged?.call(_paths[key]!);
     // And the identity-level work a fresh announce would have done: pin the
     // fast interface and pull every sibling destination of this peer onto it,
     // so the NEXT link request (which follows its own dest's path) goes local.
@@ -1050,10 +1056,11 @@ class RnsTransport implements RnsInterfaceRegistry {
           e.nextHop = null;
           e.hops = 1;
           e.updatedMs = nowMs;
+          onPathChanged?.call(e);
         }
       }
     }
-    // (The isolate mirror learns these on its ≤2s sweep — well inside budget.)
+    // (The isolate mirror learns these through [onPathChanged].)
     return true;
   }
 
@@ -1291,6 +1298,7 @@ class RnsTransport implements RnsInterfaceRegistry {
             e.nextHop = null;
             e.hops = 1;
             e.updatedMs = nowMs;
+            onPathChanged?.call(e);
           }
         }
       }
@@ -1370,6 +1378,7 @@ class RnsTransport implements RnsInterfaceRegistry {
         // Only a transport node ever replays these, so only it pays the bytes.
         announceData: transportId != null ? p.data : null,
       );
+      onPathChanged?.call(_paths[key]!);
       // Evict the oldest entries past the cap (insertion order = age).
       while (_paths.length > _maxPaths) {
         _paths.remove(_paths.keys.first);

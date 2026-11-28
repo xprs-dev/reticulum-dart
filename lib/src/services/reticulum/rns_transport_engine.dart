@@ -390,7 +390,6 @@ Future<void> _engineBody(SendPort toMain) async {
   transport.onPathRequest =
       (wanted) => toMain.send(['pathreq', Uint8List.fromList(wanted)]);
   final ifaces = <String, _ExtIface>{};
-  var lastSweepMs = 0;
 
   void pushPath(RnsPathEntry e) {
     toMain.send([
@@ -405,17 +404,19 @@ Future<void> _engineBody(SendPort toMain) async {
     ]);
   }
 
-  // Stats + changed-path sweep. The cadence keeps the client mirror fresh
-  // for sibling-path upgrades that don't ride an accepted announce. It was
-  // 2 s: 1,800 main-isolate wake-ups an hour on a phone in a pocket, for a
-  // mirror nobody reads at that rate. A path upgrade that lands ten seconds
+  // The main isolate's mirror of paths and stats. Both used to go on a 10 s
+  // clock that swept the whole table for what had changed: 360 wake-ups an
+  // hour on a phone in a pocket, for paths that change a few times a day.
+  // Now a changed path is marked by the transport ([RnsTransport.onPathChanged])
+  // and the batch is posted [pathFlushAfter] later, one post per burst; with
+  // nothing changing, nothing wakes. A path upgrade that lands ten seconds
   // late is still a path upgrade.
-  // Posted only when a number moved, or once a minute regardless: a phone
-  // on its local bearers has nothing changing for hours, and every post
-  // woke the main isolate for a list it had already seen.
+  //
+  // Stats are counters for the status pages: they ride each path post (the
+  // moments something is happening) and a once-a-minute pass, which posts
+  // only when a number moved.
   List<Object?> lastStats = const [];
-  var statsTicks = 0;
-  Timer.periodic(const Duration(seconds: 10), (_) {
+  void postStats({bool force = false}) {
     final stats = <Object?>[
       'stats',
       transport.passive,
@@ -432,21 +433,31 @@ Future<void> _engineBody(SendPort toMain) async {
     for (var i = 0; same && i < stats.length; i++) {
       same = stats[i] == lastStats[i];
     }
-    if (!same || ++statsTicks >= 6) {
-      statsTicks = 0;
-      lastStats = stats;
-      toMain.send(stats);
-    }
-    final since = lastSweepMs;
-    lastSweepMs = DateTime.now().millisecondsSinceEpoch;
+    if (same && !force) return;
+    lastStats = stats;
+    toMain.send(stats);
+  }
+
+  const pathFlushAfter = Duration(seconds: 10);
+  final changed = <String, RnsPathEntry>{};
+  Timer? pathFlush;
+  void flushPaths() {
+    pathFlush = null;
     var pushed = 0;
-    for (final e in transport.pathsView) {
-      if (e.updatedMs >= since) {
-        pushPath(e);
-        if (++pushed >= 256) break; // bound one sweep's port traffic
-      }
+    for (final key in changed.keys.toList()) {
+      pushPath(changed.remove(key)!);
+      if (++pushed >= 256) break; // bound one post's port traffic
     }
-  });
+    postStats();
+    // What a flood left over goes in the next batch; an empty set arms nothing.
+    if (changed.isNotEmpty) pathFlush = Timer(pathFlushAfter, flushPaths);
+  }
+
+  transport.onPathChanged = (e) {
+    changed[RnsTransportClient._hex(e.destHash)] = e;
+    pathFlush ??= Timer(pathFlushAfter, flushPaths);
+  };
+  Timer.periodic(const Duration(minutes: 1), (_) => postStats());
 
   final inbox = ReceivePort();
   toMain.send(inbox.sendPort);
@@ -488,7 +499,11 @@ Future<void> _engineBody(SendPort toMain) async {
               via,
             ]);
             final e = transport.pathFor(ann.destHash);
-            if (e != null) pushPath(e);
+            if (e != null) {
+              // Posted now with its announce; not again in the next batch.
+              changed.remove(RnsTransportClient._hex(e.destHash));
+              pushPath(e);
+            }
           }
         case 'sendOnAll':
           transport.sendOnAll(msg[1] as Uint8List);

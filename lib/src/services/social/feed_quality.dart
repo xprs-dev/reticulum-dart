@@ -295,11 +295,30 @@ class FirehoseFilter {
     pendingNow = _pendingCount;
     // TIME-expiry is not done here. It used to be — and only here — so a firehose
     // that went quiet left the queue frozen forever, and every ripe post was
-    // destroyed rather than shown. The hub sweeps on a timer.
+    // destroyed rather than shown. The hub sweeps when the oldest hold runs
+    // out ([nextRipeAtMs]).
   }
 
   /// Posts evicted by the size cap, waiting for the next sweep to deliver them.
   final List<NostrEvent> _ripe = [];
+
+  /// Whether the size cap pushed posts out that a sweep should deliver now.
+  bool get hasRipe => _ripe.isNotEmpty;
+
+  /// When the next sweep has something to hand back: now for posts the size
+  /// cap pushed out, else when the oldest hold runs out; null with nothing
+  /// held. The hub arms its one sweep for this moment instead of looking on a
+  /// clock.
+  int? nextRipeAtMs() {
+    if (_ripe.isNotEmpty) return 0;
+    int? oldest;
+    for (final list in _pending.values) {
+      for (final h in list) {
+        if (oldest == null || h.atMs < oldest) oldest = h.atMs;
+      }
+    }
+    return oldest == null ? null : oldest + pendingTtl.inMilliseconds + 1;
+  }
 
   /// Age of the oldest thing still waiting for a name, in ms. If posts are held
   /// but nothing ever ripens, this is the number that says why.
@@ -346,8 +365,8 @@ class FirehoseFilter {
   /// hundreds. The post is the thing the user wanted; the name is a decoration,
   /// and an unknown author renders perfectly well as a short npub.
   ///
-  /// Call this on a TIMER as well as from [hold]: it used to run only when the
-  /// next post was held, so a firehose that went quiet froze the queue forever
+  /// Call this when [nextRipeAtMs] comes due, not only from [hold]: it used to
+  /// run only when the next post was held, so a firehose that went quiet froze the queue forever
   /// (42 posts, stuck, for twenty minutes — exactly what the user saw).
   List<NostrEvent> sweepExpired(int nowMs) {
     final cutoff = nowMs - pendingTtl.inMilliseconds;

@@ -16,6 +16,7 @@ import 'dart:convert';
 import 'dart:math' show max;
 
 import '../../util/nostr_event.dart';
+import '../../util/stall_watch.dart';
 import 'feed_quality.dart';
 import 'firehose_curator.dart';
 import 'nostr_local_client.dart';
@@ -255,6 +256,11 @@ class NostrRelayHub {
   /// is nothing new to drain, whatever the sockets claim.
   int lastRelayFrameMs = 0;
 
+  /// Something arrived or changed that a drainer may want: a relay frame, an
+  /// event put in a subscriber's inbox, a relay connecting or dropping. The
+  /// engine drains on this instead of on a clock. Called often; keep it cheap.
+  void Function()? onActivity;
+
   /// True when some relay has delivered a frame within [within].
   bool relayTrafficSince(Duration within) =>
       lastRelayFrameMs != 0 &&
@@ -346,7 +352,7 @@ class NostrRelayHub {
         _fireEoseMs = DateTime.now().millisecondsSinceEpoch;
       }
     };
-    c.onStatus = (_) {};
+    c.onStatus = (_) => onActivity?.call();
     // A refused subscription is not an error anywhere else in the stack: the
     // socket stays up and the events simply never come. Name it.
     c.onClosed = (subId, message) =>
@@ -628,48 +634,18 @@ class NostrRelayHub {
     //
     // What stays here is the DIAGNOSIS: say out loud that the firehose is quiet,
     // and whether the relay ended its backlog and then never pushed again.
-    _fireWatchdog ??= Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_fireSub == null) return;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - _fireLastEventMs < _fireSilenceMs) return;
-      final live = [
-        for (final e in _endpoints.values)
-          if (e.enabled &&
-              _clients[e.uri]?.status == NostrRelayStatus.connected)
-            e.uri,
-      ];
-      _fireSilentRounds++;
-      final eosed = _fireEoseMs > 0 && _fireEoseMs >= _fireLastEventMs;
-      log?.call(
-        'firehose: no new events for '
-        '${(now - _fireLastEventMs) ~/ 1000}s '
-        '(connected: ${live.isEmpty ? "NONE" : live.join(", ")}'
-        '${eosed ? ", backlog ended" : ""})',
-      );
-
-      // Only a genuinely dead relay gets cycled, and only after a long silence —
-      // never as a reflex. Cycling is a big hammer: it drops the subscriptions
-      // that ARE working (discovery, follows, profiles) along with the one that
-      // is not.
-      if (_fireSilentRounds >= 6) {
-        _fireSilentRounds = 0;
-        log?.call(
-          'firehose: ${_fireSilenceMs * 6 ~/ 1000}s without a single new '
-          'event — cycling sockets',
-        );
-        for (final uri in live) {
-          _clients[uri]?.reconnect();
-        }
-      }
-    });
+    //
+    // It is a silence deadline, not a clock: [_fireWatchdog] is pushed back by
+    // every NEW firehose event ([_onFirehose]), started with each REQ and
+    // stopped when it closes. Silent, it speaks once a minute.
+    if (_fireSub != null && !_fireWatchdog.running) _fireWatchdog.start();
 
     // Ask for the held authors' profiles in one small batch, slowly. This is a
     // background chore, not a hot path: the posts are already held, and a REQ
     // storm is what got us dropped by the relays in the first place.
-    _fireProfTimer ??= Timer.periodic(
-      const Duration(seconds: 10),
-      (_) => _firehoseProfileFetch(),
-    );
+    // Armed when an author is queued ([_armProfileFetch]) and again only while
+    // one is still to be asked or a one-shot REQ is still to be reaped.
+    _armProfileFetch();
 
     // Show what the relays would not name. A held post whose kind-0 never comes
     // is DELIVERED once its hold expires — with a short-npub identity, which the
@@ -700,44 +676,115 @@ class NostrRelayHub {
             pollInterval.inMilliseconds - firehoseSettleDelay.inMilliseconds,
           );
     }
-    _curateTimer ??= Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => backgroundTick(),
-    );
+    // One deadline at the next edition ([_armEdition]); the host's heartbeat
+    // also calls [backgroundTick] where this isolate's timers are frozen.
+    _armEdition();
 
-    _fireSweepTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
-      final f = _fireFilter;
-      if (f == null) {
-        log?.call('firehose sweep: no filter');
-        return;
-      }
-      final ripe = f.sweepExpired(DateTime.now().millisecondsSinceEpoch);
-      if (ripe.isNotEmpty || f.pendingNow > 0) {
-        final age =
-            f.oldestHoldAgeMs(DateTime.now().millisecondsSinceEpoch) ~/ 1000;
-        log?.call(
-          'firehose sweep: ripe=${ripe.length} still-held=${f.pendingNow} '
-          'oldest=${age}s subscribers=${_fireSubscribers.length}',
-        );
-      }
-      for (final e in ripe) {
-        fireReleased++;
-        if (store.put(e)) {
-          eventsStored++;
-          onStored?.call(e);
-        }
-        _curator.offer(
-          e,
-          _signalsFor(e),
-          DateTime.now().millisecondsSinceEpoch,
-        );
-      }
+    // Released when the oldest hold runs out ([_armSweep]), not looked for on
+    // a clock.
+    _armSweep();
+  }
+
+  int _fireSweepAtMs = 0;
+
+  /// Arm the one sweep for when the held posts next have something to hand
+  /// back ([FirehoseFilter.nextRipeAtMs]); [soon] for posts the size cap just
+  /// pushed out, which go within [_fireRipeSoon]. Nothing held arms nothing.
+  void _armSweep({bool soon = false}) {
+    final f = _fireFilter;
+    if (f == null || _fireSubscribers.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final int at;
+    if (soon) {
+      at = now + _fireRipeSoon.inMilliseconds;
+    } else if (_fireSweepTimer != null) {
+      return; // armed for the oldest hold already; newer holds ripen later
+    } else {
+      final next = f.nextRipeAtMs();
+      if (next == null) return;
+      at = next == 0 ? now + _fireRipeSoon.inMilliseconds : next;
+    }
+    if (_fireSweepTimer != null && _fireSweepAtMs <= at) return;
+    _fireSweepTimer?.cancel();
+    _fireSweepAtMs = at;
+    _fireSweepTimer = Timer(Duration(milliseconds: max(0, at - now)), () {
+      _fireSweepTimer = null;
+      _fireSweep();
+      _armSweep();
     });
   }
 
-  Timer? _fireWatchdog;
+  static const Duration _fireRipeSoon = Duration(seconds: 15);
+
+  void _fireSweep() {
+    final f = _fireFilter;
+    if (f == null) {
+      log?.call('firehose sweep: no filter');
+      return;
+    }
+    final ripe = f.sweepExpired(DateTime.now().millisecondsSinceEpoch);
+    if (ripe.isNotEmpty || f.pendingNow > 0) {
+      final age =
+          f.oldestHoldAgeMs(DateTime.now().millisecondsSinceEpoch) ~/ 1000;
+      log?.call(
+        'firehose sweep: ripe=${ripe.length} still-held=${f.pendingNow} '
+        'oldest=${age}s subscribers=${_fireSubscribers.length}',
+      );
+    }
+    for (final e in ripe) {
+      fireReleased++;
+      if (store.put(e)) {
+        eventsStored++;
+        onStored?.call(e);
+      }
+      _curator.offer(e, _signalsFor(e), DateTime.now().millisecondsSinceEpoch);
+    }
+  }
+
+  late final StallWatch _fireWatchdog = StallWatch(
+    const Duration(milliseconds: _fireSilenceMs),
+    _fireSilent,
+  );
   int _fireLastEventMs = 0;
-  int _fireSilentRounds = 0;
+
+  /// The firehose has said nothing new for [_fireSilenceMs] times [rounds].
+  void _fireSilent(int rounds) {
+    if (_fireSub == null) {
+      _fireWatchdog.stop();
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final live = [
+      for (final e in _endpoints.values)
+        if (e.enabled && _clients[e.uri]?.status == NostrRelayStatus.connected)
+          e.uri,
+    ];
+    final eosed = _fireEoseMs > 0 && _fireEoseMs >= _fireLastEventMs;
+    log?.call(
+      'firehose: no new events for '
+      '${(now - _fireLastEventMs) ~/ 1000}s '
+      '(connected: ${live.isEmpty ? "NONE" : live.join(", ")}'
+      '${eosed ? ", backlog ended" : ""})',
+    );
+
+    // Only a genuinely dead relay gets cycled, and only after a long silence —
+    // never as a reflex. Cycling is a big hammer: it drops the subscriptions
+    // that ARE working (discovery, follows, profiles) along with the one that
+    // is not.
+    if (rounds % _fireCycleRounds == 0) {
+      log?.call(
+        'firehose: ${(now - _fireLastEventMs) ~/ 1000}s without a single new '
+        'event — cycling sockets',
+      );
+      for (final uri in live) {
+        _clients[uri]?.reconnect();
+      }
+    }
+  }
+
+  /// Silent minutes before the sockets are cycled (it was six 30 s rounds
+  /// after the first minute of silence: three and a half minutes).
+  static const int _fireCycleRounds = 3;
 
   // Every firehose event id we have already gated. Bounded, evicted oldest-first
   // — NEVER cleared wholesale, or the next backlog looks new again.
@@ -776,6 +823,29 @@ class NostrRelayHub {
   Timer? _fireSweepTimer;
   static const int _fireProfBatch = 100;
   static const int _fireProfTtlMs = 30 * 1000;
+
+  static const Duration _fireProfBatchDelay = Duration(seconds: 10);
+
+  /// Whether a profile batch has anything to do: an author still to ask, or
+  /// a one-shot REQ still open to reap.
+  bool get _profileWork =>
+      _fireProfSubs.isNotEmpty ||
+      _profileWanted.any(
+        (p) =>
+            !_haveProfile.contains(p) &&
+            (_profileAsked[p] ?? 0) < _profileMaxAttempts,
+      );
+
+  /// One batch [_fireProfBatchDelay] from now, if none is armed and there is work.
+  void _armProfileFetch() {
+    if (_fireProfTimer != null || _fireSubscribers.isEmpty) return;
+    if (!_profileWork) return;
+    _fireProfTimer = Timer(_fireProfBatchDelay, () {
+      _fireProfTimer = null;
+      _firehoseProfileFetch();
+      _armProfileFetch();
+    });
+  }
 
   void _firehoseProfileFetch() {
     // Reap the one-shot REQs: their answers arrived long ago, or are not coming,
@@ -837,6 +907,7 @@ class NostrRelayHub {
     final sub = 'fireR${_subSeq++}';
     _fireSub = sub;
     _fireLastEventMs = DateTime.now().millisecondsSinceEpoch;
+    _fireWatchdog.start();
     // kind-0 rides along with kind-1 on purpose — see above.
     //
     // `since` is what makes a re-open cheap. Without it every relay replayed its
@@ -906,6 +977,7 @@ class NostrRelayHub {
   void _closeFirehoseReq() {
     final sub = _fireSub;
     _fireSub = null;
+    _fireWatchdog.stop();
     if (sub == null) return;
     _subFilters.remove(sub);
     _inbox.remove(sub);
@@ -919,8 +991,7 @@ class NostrRelayHub {
     _fireTeardownTimer?.cancel();
     _fireTeardownTimer = null;
     _fireLifecycle++;
-    _fireWatchdog?.cancel();
-    _fireWatchdog = null;
+    _fireWatchdog.stop();
     _fireProfTimer?.cancel();
     _fireProfTimer = null;
     _fireSweepTimer?.cancel();
@@ -992,7 +1063,7 @@ class NostrRelayHub {
     // Proof of life means a NEW event. Anything else is the relay reading its
     // cache back to us.
     _fireLastEventMs = nowMs;
-    _fireSilentRounds = 0;
+    _fireWatchdog.progress();
     fireNew++;
 
     // The watermark the next re-open asks from, so a reconnect does not drag the
@@ -1067,6 +1138,8 @@ class NostrRelayHub {
         if (!_verify(event)) return true; // held posts are delivered later
         filter.hold(event, nowMs);
         if (_profileWanted.length < 2000) _profileWanted.add(event.pubkey);
+        _armProfileFetch();
+        _armSweep(soon: filter.hasRipe);
       case FeedReject():
         break; // counted in the filter's stats; never stored, never shown
     }
@@ -1330,7 +1403,37 @@ class NostrRelayHub {
   // Longer than a legitimate poll (fresh-connect + settle) but far shorter than
   // a wedge. A batch still running past this is dead and gets abandoned.
   static const int _fireBatchMaxMs = 90 * 1000;
+
+  /// One timer, due at the next automatic edition (or, with a batch running,
+  /// when it would count as stuck). Re-armed by [backgroundTick] only while
+  /// a consumer is subscribed; with none, nothing is armed.
+  void _armEdition() {
+    _curateTimer?.cancel();
+    _curateTimer = null;
+    if (_fireSubscribers.isEmpty || _nextAutomaticAtMs == 0) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var at = _nextAutomaticAtMs;
+    if (_fireBatchInFlight) {
+      at = max(at, _fireBatchStartedMs + _fireBatchMaxMs + 1);
+    }
+    _curateTimer = Timer(
+      Duration(milliseconds: max(1000, at - now)),
+      () {
+        _curateTimer = null;
+        backgroundTick();
+      },
+    );
+  }
+
   void backgroundTick({int? nowMs}) {
+    try {
+      _backgroundTick(nowMs: nowMs);
+    } finally {
+      _armEdition();
+    }
+  }
+
+  void _backgroundTick({int? nowMs}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     if ((_bgTickN++ % 30) == 0) {
       // Heartbeat proof-of-life + the guard state, so a silent scheduler is
@@ -1923,6 +2026,7 @@ class NostrRelayHub {
 
   void _onEvent(String subId, NostrEvent event) {
     eventsSeen++;
+    onActivity?.call();
     lastRelayFrameMs = DateTime.now().millisecondsSinceEpoch; // paces the engine
 
     // MY OWN CORNER OF THE NETWORK IS NOT CACHE.
@@ -2108,12 +2212,16 @@ class NostrRelayHub {
     }
   }
 
+  /// Whether [subId]'s inbox still holds events after a capped drain.
+  bool hasBuffered(String subId) => _inbox[subId]?.isNotEmpty ?? false;
+
   void _bufferForSub(String subId, NostrEvent event) {
     final inbox = _inbox[subId];
     final seen = _seen[subId];
     if (inbox == null || seen == null || event.id == null) return;
     if (!seen.add(event.id!)) return;
     inbox.add(event);
+    onActivity?.call();
     while (inbox.length > _maxInbox) {
       inbox.removeFirst();
     }
@@ -2122,10 +2230,13 @@ class NostrRelayHub {
   Future<void> close() async {
     _discoTimer?.cancel();
     _discoTimer = null;
-    _fireWatchdog?.cancel();
-    _fireWatchdog = null;
+    _fireWatchdog.stop();
     _fireProfTimer?.cancel();
     _fireProfTimer = null;
+    _fireSweepTimer?.cancel();
+    _fireSweepTimer = null;
+    _curateTimer?.cancel();
+    _curateTimer = null;
     _statDebounce?.cancel();
     _statDebounce = null;
     _profDebounce?.cancel();
