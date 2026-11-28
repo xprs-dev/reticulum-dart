@@ -7,7 +7,6 @@ library;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' show Cryptography;
-import 'package:cryptography/dart.dart' show DartCryptography;
 import 'package:reticulum/src/services/reticulum/rns_announce.dart';
 import 'package:reticulum/src/services/reticulum/rns_crypto.dart';
 import 'package:reticulum/src/services/reticulum/rns_identity.dart';
