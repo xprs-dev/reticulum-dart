@@ -465,6 +465,11 @@ class FileTransferNode {
             onServed: onServed,
             onDepositOffer: onDepositOffer,
             onDepositStore: onDepositStore,
+            sendLater: (outs) {
+              for (final out in outs) {
+                send(out.pack());
+              }
+            },
             log: log),
       );
       _serve[id] = entry;

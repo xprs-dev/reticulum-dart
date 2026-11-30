@@ -11,9 +11,13 @@
  */
 import 'dart:typed_data';
 
-import 'file_transfer.dart' show FileSource, PieceMask, RangedFileSource;
+import 'file_transfer.dart'
+    show AsyncRangedFileSource, FileSource, PieceMask, RangedFileSource;
 
-class CompositeFileSource implements RangedFileSource {
+/// Also an [AsyncRangedFileSource], so a child whose bytes come back later (a
+/// zx collection read in a worker) is reached: a serve session that can answer
+/// later asks the async methods, which try the synchronous children first.
+class CompositeFileSource implements RangedFileSource, AsyncRangedFileSource {
   final List<FileSource> _sources;
   CompositeFileSource(this._sources);
 
@@ -46,6 +50,41 @@ class CompositeFileSource implements RangedFileSource {
     final end =
         (offset + length > whole.length) ? whole.length : offset + length;
     return Uint8List.sublistView(whole, offset, end);
+  }
+
+  @override
+  Future<Uint8List?> readRangeAsync(
+      Uint8List fileHash, int offset, int length) async {
+    for (final s in _sources) {
+      if (s is RangedFileSource) {
+        final b = s.readRange(fileHash, offset, length);
+        if (b != null) return b;
+      }
+    }
+    for (final s in _sources) {
+      if (s is AsyncRangedFileSource) {
+        final b = await s.readRangeAsync(fileHash, offset, length);
+        if (b != null) return b;
+      }
+    }
+    return readRange(fileHash, offset, length);
+  }
+
+  @override
+  Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
+    for (final s in _sources) {
+      if (s is RangedFileSource) {
+        final m = s.pieceMask(fileHash, pieceSize);
+        if (m != null) return m;
+      }
+    }
+    for (final s in _sources) {
+      if (s is AsyncRangedFileSource) {
+        final m = await s.pieceMaskAsync(fileHash, pieceSize);
+        if (m != null) return m;
+      }
+    }
+    return pieceMask(fileHash, pieceSize);
   }
 
   @override

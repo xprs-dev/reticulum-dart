@@ -150,6 +150,19 @@ abstract class RangedFileSource implements FileSource {
   PieceMask? pieceMask(Uint8List fileHash, int pieceSize);
 }
 
+/// A source whose bytes come back later: an archive decoded in a worker
+/// isolate (a zx collection), where a synchronous read would block the
+/// transport. A serve session answers its range and piece-mask questions
+/// when the read completes ([FileServeSession.sendLater]); a whole-file
+/// [read] may return null, so a fetcher uses pieces.
+abstract class AsyncRangedFileSource implements FileSource {
+  /// Bytes `[offset, offset+length)`, or null when this node cannot serve them.
+  Future<Uint8List?> readRangeAsync(Uint8List fileHash, int offset, int length);
+
+  /// Which pieces of [fileHash] this node holds, or null if it holds none.
+  Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize);
+}
+
 /// The canonical message a depositor Schnorr-signs to authorize hosting [shaHex]
 /// (returned as 64-char hex, ready for NostrCrypto.schnorrSign/Verify).
 String depositAuthMessageHex(String shaHex) =>
@@ -228,13 +241,35 @@ class FileServeSession {
 
   final void Function(String msg)? log;
 
+  /// Sends packets produced after [onPacket] returned: the answer to a range
+  /// or piece-mask question of an [AsyncRangedFileSource]. Without it, such a
+  /// source is asked through its synchronous [FileSource.read] only.
+  final void Function(List<RnsPacket> out)? sendLater;
+
   FileServeSession(this.link, this.source,
       {this.quota,
       this.requesterId = '',
       this.onServed,
       this.onDepositOffer,
       this.onDepositStore,
+      this.sendLater,
       this.log});
+
+  bool get _async => source is AsyncRangedFileSource && sendLater != null;
+
+  /// Runs [answer] when [later] completes and sends what it returns, unless
+  /// the link closed meanwhile.
+  List<RnsPacket> _answerLater<T>(
+      Future<T> later, List<RnsPacket> Function(T value) answer) {
+    later.then((v) {
+      if (link.status == RnsLinkStatus.closed) return;
+      final out = answer(v);
+      if (out.isNotEmpty) sendLater!(out);
+    }, onError: (Object e) {
+      log?.call('serve: async read failed: $e');
+    });
+    return const [];
+  }
 
   void _abortDeposit() {
     _rx = null;
@@ -359,6 +394,14 @@ class FileServeSession {
       final fileHash = Uint8List.sublistView(cmd, 1, 33);
       final pieceSize = ByteData.sublistView(cmd, 33, 37).getUint32(0, Endian.big);
       if (pieceSize <= 0) return const [];
+      if (_async) {
+        final h = Uint8List.fromList(fileHash);
+        return _answerLater(
+            (source as AsyncRangedFileSource).pieceMaskAsync(h, pieceSize),
+            (PieceMask? mask) => (mask == null || mask.isEmpty)
+                ? [_notFound(h)]
+                : [_have(h, mask)]);
+      }
       final mask = _maskFor(fileHash, pieceSize);
       if (mask == null || mask.isEmpty) return [_notFound(fileHash)];
       return [_have(fileHash, mask)];
@@ -368,14 +411,13 @@ class FileServeSession {
       final offset = ByteData.sublistView(cmd, 33, 41).getUint64(0, Endian.big);
       final length = ByteData.sublistView(cmd, 41, 45).getUint32(0, Endian.big);
       if (length <= 0) return [_notFound(fileHash)];
-      final bytes = _readRange(fileHash, offset, length);
-      if (bytes == null || bytes.isEmpty) return [_notFound(fileHash)];
-      if (!_allow(fileHash, bytes.length)) return [_notFound(fileHash)];
-      onServed?.call(Uint8List.fromList(fileHash), requesterId);
-      // The range rides a Resource like any other payload. It is NOT the whole
-      // file, so its sha256 is not the file id — the fetcher verifies it against
-      // the signed piece hash instead.
-      return _serveResource(bytes, fileHash);
+      if (_async) {
+        final h = Uint8List.fromList(fileHash);
+        return _answerLater(
+            (source as AsyncRangedFileSource).readRangeAsync(h, offset, length),
+            (Uint8List? bytes) => _rangeAnswer(h, bytes));
+      }
+      return _rangeAnswer(fileHash, _readRange(fileHash, offset, length));
     }
     if (op == kOpPutOffer && cmd.length >= 1 + 32 + 8 + 1) {
       // [0x03][sha32][size8][extLen1][ext][pub32][sig64]
@@ -471,6 +513,18 @@ class FileServeSession {
       ..add(head.buffer.asUint8List())
       ..add(m.bits);
     return link.encrypt(b.toBytes(), context: RnsContext.none);
+  }
+
+  /// The answer to GET_RANGE once the bytes are known (now, or later for an
+  /// [AsyncRangedFileSource]).
+  List<RnsPacket> _rangeAnswer(Uint8List fileHash, Uint8List? bytes) {
+    if (bytes == null || bytes.isEmpty) return [_notFound(fileHash)];
+    if (!_allow(fileHash, bytes.length)) return [_notFound(fileHash)];
+    onServed?.call(Uint8List.fromList(fileHash), requesterId);
+    // The range rides a Resource like any other payload. It is NOT the whole
+    // file, so its sha256 is not the file id — the fetcher verifies it against
+    // the signed piece hash instead.
+    return _serveResource(bytes, fileHash);
   }
 
   /// What we hold of this file. A [RangedFileSource] answers precisely (and can

@@ -45,3 +45,16 @@ Pieces worth reusing before writing new code. Keep this list current.
   inline on the web (no isolates there); `test/web_crypto_test.dart` checks
   the crypto compiled to JavaScript, in Chromium (`-p chrome`, with
   `CHROME_EXECUTABLE=/usr/bin/chromium`).
+
+## File sources (2026-11-30)
+
+- **`RangedFileSource`** (`files/file_transfer.dart`): a source that serves a
+  range and says which pieces it holds, synchronously (a disk folder, the
+  media store). A partial holder seeds through it.
+- **`AsyncRangedFileSource`**: the same answered later (`readRangeAsync`,
+  `pieceMaskAsync`), for bytes read in a worker isolate (a zx collection). A
+  `FileServeSession` with `sendLater` (set by `FileTransferNode`) answers
+  GET_HAVE and GET_RANGE when the read completes; a whole-file `read` may be
+  null, so fetchers use pieces. `test/async_source_test.dart`.
+- **`CompositeFileSource`**: several sources under one, first hit wins; it is
+  both kinds, so an async child is reached and sync children answer first.
