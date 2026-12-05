@@ -265,9 +265,13 @@ class MediaArchive {
     try {
       final parent = fileSystem.file(_dbPath).parent;
       if (!parent.existsSync()) parent.createSync(recursive: true);
-      // Compacted after a sweep (_deleteAll), not mid-write: it holds
-      // every file's bytes.
-      final db = openDb(_dbPath, autoCompact: false);
+      // Compacts itself like every store (once it has doubled since the
+      // last compaction), and after a sweep (_deleteAll). With it off, every
+      // small write (a download counted, a source noted, a folder listing
+      // replaced) stayed in the file: a station's media.zx reached 7.8 GB
+      // holding 195 MB of files. A file opened with a long history is
+      // compacted at the first look (zx maybeCompact).
+      final db = openDb(_dbPath);
       db.execute('''
         CREATE TABLE IF NOT EXISTS media(
           sha256      TEXT PRIMARY KEY,
