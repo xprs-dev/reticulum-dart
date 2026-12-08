@@ -94,6 +94,10 @@ class RnsPathEntry {
   final RnsIdentity identity;
   final Uint8List publicKey;
   Uint8List appData;
+
+  /// [appData] as the destination signed it, a Reticulum 1.6 stamp block
+  /// included: what a re-announce is compared with ([RnsAnnounce.signedAppData]).
+  Uint8List signedAppData;
   int hops; // RNS convention: received wire hops + 1
   String via; // interface label the announce arrived on
   // Next-hop transport id (16B) when the destination is reachable THROUGH a
@@ -121,7 +125,8 @@ class RnsPathEntry {
     required this.nextHop,
     required this.updatedMs,
     this.announceData,
-  });
+    Uint8List? signedAppData,
+  }) : signedAppData = signedAppData ?? appData;
 }
 
 /// The narrow capability a connection-spawning interface (TCP server/gateway)
@@ -1037,6 +1042,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       identity: existing.identity,
       publicKey: existing.publicKey,
       appData: existing.appData,
+      signedAppData: existing.signedAppData,
       hops: p.hops + 1,
       via: via,
       nextHop: nextHop,
@@ -1220,10 +1226,24 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
 
     // Skip re-verifying an unchanged re-announce of a destination we already
-    // verified (same key + app_data) — the common case once the table is warm.
+    // verified — the common case once the table is warm — but only one that
+    // cannot move the path: same key and app_data, the same interface and
+    // next hop, no fewer hops. The signature is not checked on this path, so
+    // anything that could redirect the destination's traffic (another
+    // interface, another relay, a shorter route) is verified in full: a
+    // forged copy of a known announce, any signature at all, used to repoint
+    // the path (Reticulum verifies every announce).
+    final nextHopIn =
+        p.headerType == RnsHeaderType.header2 ? p.transportId : null;
     bool trusted(Uint8List dh, Uint8List pk, Uint8List ad) {
       final e = _paths[_hex(dh)];
-      return e != null && _eq(e.publicKey, pk) && _eq(e.appData, ad);
+      if (e == null || !_eq(e.publicKey, pk) || !_eq(e.signedAppData, ad)) {
+        return false;
+      }
+      final sameHop = e.nextHop == null
+          ? nextHopIn == null
+          : nextHopIn != null && _eq(e.nextHop!, nextHopIn);
+      return e.via == viaArg && sameHop && p.hops + 1 >= e.hops;
     }
 
     // Anything that will need REAL crypto (trust fast-path miss) draws from the
@@ -1382,6 +1402,7 @@ class RnsTransport implements RnsInterfaceRegistry {
         identity: ann.identity,
         publicKey: ann.publicKey,
         appData: ann.appData,
+        signedAppData: ann.signedAppData,
         hops: pathHops,
         via: via,
         nextHop: nextHop,

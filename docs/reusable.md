@@ -68,3 +68,17 @@ answers it from the same hook that records a learned path (`onPathChanged`
 sites). Own destinations (`_own`, filled by `sendAnnounce`) are never asked on.
 The pattern — remember who waits, answer on the event that resolves it, bound
 both maps — fits any request a node relays for others.
+
+## Stamps (Reticulum 1.6) — `RnsStamps` (`rns_stamps.dart`)
+
+- `RnsStamps.generate(material, cost)` finds a stamp off the UI isolate
+  (`stampWork`: `Isolate.run` on io, inline on the web); `valid` / `value`
+  check one. Costs are Python's fixed point (`costToFp`, `targetFromFp`).
+- `PrefixSha256(prefix, suffixLength)`: SHA-256 of a fixed prefix plus a
+  short changing tail, with the prefix's blocks hashed once (midstate). Use it
+  for any brute-force search over a constant header.
+- Materials: `destinationMaterial` (announce), `pathRequestMaterial`; the
+  announce block is `extPayload(stamp, linkCost)`, read back by
+  `announceStamp` (`rns_announce.dart`).
+- Vectors come from Python itself: `tool/stamp_vectors.py` →
+  `test/fixtures/stamps_rns_1_6_2.json`.

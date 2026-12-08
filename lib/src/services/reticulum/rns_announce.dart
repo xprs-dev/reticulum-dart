@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'rns_crypto.dart';
 import 'rns_identity.dart';
 import 'rns_packet.dart';
+import 'rns_stamps.dart';
 
 const int _keysize = 64;
 const int _nameHashLen = 10;
@@ -30,8 +31,21 @@ class RnsAnnounce {
   final Uint8List publicKey; // 64B
   final Uint8List nameHash; // 10B
   final Uint8List? ratchet; // 32B or null
-  final Uint8List appData; // possibly empty
+  final Uint8List appData; // possibly empty; a valid stamp block removed
   final RnsIdentity identity;
+
+  /// The app_data as signed, a stamp block included (Reticulum 1.6): what a
+  /// re-announce is compared with.
+  final Uint8List signedAppData;
+
+  /// The value of the announce's stamp when it carried a valid one for
+  /// [RnsStamps.announceCost], else null (no stamp, or not enough).
+  final double? stampValue;
+
+  /// The link request cost the destination announced with its stamp: what a
+  /// link request to it must be stamped to (RnsStamps.linkRequestCost when
+  /// it announced none).
+  final double? linkCost;
 
   RnsAnnounce({
     required this.destHash,
@@ -40,7 +54,38 @@ class RnsAnnounce {
     required this.ratchet,
     required this.appData,
     required this.identity,
-  });
+    Uint8List? signedAppData,
+    this.stampValue,
+    this.linkCost,
+  }) : signedAppData = signedAppData ?? appData;
+}
+
+/// An announce's stamp block (Identity.validate_announce, Reticulum 1.6):
+/// the last [RnsStamps.extPayloadLength] bytes of app_data when they start
+/// with the marker, carry no extension bit and a link cost within the cap.
+/// The stamp is valid when it meets [cost] for the destination's material.
+({bool valid, double value, double linkCost})? announceStamp(
+    Uint8List destHash,
+    Uint8List publicKey,
+    Uint8List nameHash,
+    Uint8List appData,
+    double cost) {
+  const n = RnsStamps.extPayloadLength;
+  if (appData.length < n) return null;
+  final ext = Uint8List.sublistView(appData, appData.length - n);
+  if (ext[0] != RnsStamps.extMarker) return null;
+  final anchor = ext[n - 1];
+  if (anchor & 0x80 != 0) return null; // an extension this build cannot read
+  final linkCost = RnsStamps.costFromBytes(anchor & 0x7f, ext[n - 2]);
+  if (linkCost > RnsStamps.costCap) return null;
+  final stamp = Uint8List.sublistView(ext, RnsStamps.extHeaderLength,
+      RnsStamps.extHeaderLength + RnsStamps.stampLength);
+  final wb = RnsStamps.destinationMaterial(destHash, publicKey, nameHash);
+  return (
+    valid: RnsStamps.valid(stamp, cost, wb),
+    value: RnsStamps.value(wb, stamp),
+    linkCost: linkCost,
+  );
 }
 
 class RnsAnnounceBuilder {
@@ -53,12 +98,19 @@ class RnsAnnounceBuilder {
     List<String> aspects, {
     Uint8List? appData,
     int nowSeconds = -1,
+    Uint8List? stamp,
+    double linkCost = RnsStamps.linkRequestCost,
   }) async {
     final destHash = RnsDestination.hash(identity, appName, aspects);
     final nameHash = RnsDestination.nameHash(appName, aspects);
     final publicKey = identity.getPublicKey();
     final randomHash = _randomHash(nowSeconds);
-    final ad = appData ?? Uint8List(0);
+    // A destination's stamp (Reticulum 1.6) closes its app_data, signed
+    // with it ([RnsStamps.extPayload]).
+    final ad = stamp == null
+        ? (appData ?? Uint8List(0))
+        : Uint8List.fromList(
+            [...?appData, ...RnsStamps.extPayload(stamp, linkCost)]);
 
     final signedData = BytesBuilder()
       ..add(destHash)
@@ -190,12 +242,25 @@ Future<RnsAnnounce?> validateAnnounce(
     return null;
   }
 
+  // Reticulum 1.6's stamp: removed from app_data when it is valid (what the
+  // application announced is what is left), left in place when it is not,
+  // as Python does. Required only when [RnsStamps.enforceAnnounces].
+  final st = announceStamp(
+      p.destHash, publicKey, nameHash, appData, RnsStamps.announceCost);
+  if (RnsStamps.enforceAnnounces && st?.valid != true) return null;
+  final valid = st != null && st.valid;
   return RnsAnnounce(
     destHash: Uint8List.fromList(p.destHash),
     publicKey: Uint8List.fromList(publicKey),
     nameHash: Uint8List.fromList(nameHash),
     ratchet: hasRatchet ? Uint8List.fromList(ratchet) : null,
-    appData: Uint8List.fromList(appData),
+    appData: Uint8List.fromList(valid
+        ? Uint8List.sublistView(
+            appData, 0, appData.length - RnsStamps.extPayloadLength)
+        : appData),
     identity: identity,
+    signedAppData: Uint8List.fromList(appData),
+    stampValue: valid ? st.value : null,
+    linkCost: valid ? st.linkCost : null,
   );
 }

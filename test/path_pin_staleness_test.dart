@@ -135,7 +135,10 @@ void main() {
     final (id, relayAnn, chatAnn) = await _peer();
     await t.ingest(relayAnn, 'lan');
 
-    for (var i = 0; i < 10; i++) {
+    // Six rounds: more than the misses that demote a pin, and within the
+    // verify budget (each hub copy is verified: a copy that could move the
+    // path is never trusted on sight, so 8 per 3 s here).
+    for (var i = 0; i < 6; i++) {
       await t.ingest(await _reannounce(id, 'relay'), 'tcp:hub'); // miss
       await t.ingest(await _reannounce(id, 'relay'), 'lan'); // still here: reset
     }
