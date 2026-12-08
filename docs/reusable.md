@@ -87,3 +87,8 @@ both maps — fits any request a node relays for others.
   (~54 µs a key against a full X25519 each); `RnsStamps.linkCostOf(dest)`
   recalls what a destination announced. `tool/interop_python/` checks the
   stamped forms against a live Python node.
+- Requests (`rns_request.dart`): a one-packet request's id is Reticulum's
+  (truncated packet hash, `_LinkPipe.sendPayload` returns it); small answers
+  go under both ids, large ones by `RnsRequestServer.pythonRequestIds`.
+  Resources carry `requestId` / `isRequest` / `isResponse` and may
+  `compress` (bz2); the receiver decompresses and takes metadata off.

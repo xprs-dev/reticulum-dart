@@ -22,3 +22,15 @@ Answering, the link stays ACTIVE; silent (before 2026-12-08), Python marks it
 STALE at 15 s and closes it at 20 s (5 s keepalives on localhost). Python 1.6.2
 also drops an unstamped announce: the responder stamps its own (cost 23.5,
 about a second).
+
+Requests, both ways (a second Python instance for the Python end):
+
+    python3 -I tool/interop_python/request_server.py ref cfg2   # DEST <hash>
+    dart run tool/interop_python/request_client.dart <hash>
+    dart run tool/interop_python/request_server.dart packed-ids|python-ids
+    python3 -I tool/interop_python/request_client.py ref cfg2 <hash>
+
+2026-12-08: a Dart client gets /small (one packet, Reticulum's packet-hash
+id) and /big (200 kB, a bz2 response Resource). A Python client gets /small
+from a Dart server, and /big only with python-ids
+(RnsRequestServer.pythonRequestIds, off until the fleet takes both ids).

@@ -21,6 +21,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart' show BZip2Decoder;
+
 import 'rns_crypto.dart';
 import 'rns_link.dart';
 import 'rns_packet.dart';
@@ -82,6 +84,21 @@ class RnsResourceReceiver {
   Uint8List _resourceHash = Uint8List(0); // 32B
   Uint8List _mapRandom = Uint8List(0); // 4B
   bool _encrypted = true;
+  bool _compressed = false;
+  bool _hasMetadata = false;
+
+  /// What the advertisement said this Resource is: a request, or the answer
+  /// to [requestId] (Reticulum's 'q').
+  bool isRequest = false;
+  bool isResponse = false;
+  Uint8List? requestId;
+
+  /// The metadata a Reticulum sender put before the data (a file's name and
+  /// such, msgpack), taken off [payload]; null when it sent none.
+  Uint8List? metadata;
+
+  /// The most a compressed Resource may grow to (Resource.AUTO_COMPRESS_MAX_SIZE).
+  static const int maxDecompressed = 64 * 1024 * 1024;
   final List<Uint8List?> _mapHashes = []; // index -> 4B map hash (null = unknown)
   int _knownHashes = 0; // contiguous count of known map-hashes (from 0)
   bool _hmuOutstanding = false;
@@ -172,6 +189,12 @@ class RnsResourceReceiver {
       final segTotal = _asInt(m['l']);
       final flags = _asInt(m['f']);
       _encrypted = (flags & 0x01) != 0;
+      _compressed = (flags >> 1) & 0x01 != 0;
+      isRequest = (flags >> 3) & 0x01 != 0;
+      isResponse = (flags >> 4) & 0x01 != 0;
+      _hasMetadata = (flags >> 5) & 0x01 != 0;
+      final q = m['q'];
+      requestId = q is List<int> ? Uint8List.fromList(q) : null;
       final hashmap = _asBin(m['m']);
       if (_n < 0 ||
           _resourceHash.length != _hashLen ||
@@ -441,7 +464,20 @@ class RnsResourceReceiver {
     if (stream.length < _randomHashSize) {
       return _fail('stream shorter than random header');
     }
-    final segData = Uint8List.sublistView(stream, _randomHashSize);
+    var segData = Uint8List.sublistView(stream, _randomHashSize);
+    // Reticulum compresses a Resource with bz2 when that makes it smaller;
+    // its hash and proof are over the data as it was before.
+    if (_compressed) {
+      try {
+        final out = BZip2Decoder().decodeBytes(segData);
+        if (out.length > maxDecompressed) {
+          return _fail('decompressed past ${maxDecompressed >> 20} MB');
+        }
+        segData = Uint8List.fromList(out);
+      } catch (e) {
+        return _fail('bz2: $e');
+      }
+    }
     // NOTE: the advertisement 'd' field is the resource's TOTAL data size (all
     // segments), NOT this segment's size — so it must NOT be compared against a
     // single segment (that rejects every multi-segment transfer from a correct
@@ -461,6 +497,14 @@ class RnsResourceReceiver {
         return _fail('total size ${full.length} != advertised $_dataSize');
       }
       _payload = full;
+      // Metadata (Reticulum 0.9.3+): a 3-byte length, then msgpack, before
+      // the data of the first segment.
+      if (_hasMetadata && full.length >= 3) {
+        final n = (full[0] << 16) | (full[1] << 8) | full[2];
+        if (3 + n > full.length) return _fail('metadata past the data');
+        metadata = Uint8List.fromList(Uint8List.sublistView(full, 3, 3 + n));
+        _payload = Uint8List.fromList(Uint8List.sublistView(full, 3 + n));
+      }
       _complete = true;
     } else {
       // Non-final segment: surface its plaintext so the owner can persist it for

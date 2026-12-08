@@ -45,26 +45,45 @@ class _LinkPipe {
   final RnsLink link;
   final void Function(Uint8List raw) send;
   /// A whole inbound payload: from a packet of [context], or a Resource (-1).
-  final void Function(Uint8List payload, int context) onPayload;
+  /// [packetId] is Reticulum's request id for a payload that came as one
+  /// packet: the truncated hash of the packet (Link.handle_request); null
+  /// for a Resource, whose request id is the payload's own truncated hash.
+  final void Function(Uint8List payload, int context, Uint8List? packetId)
+      onPayload;
   RnsResourceSender? _tx;
   RnsResourceReceiver? _rx;
-  final List<Uint8List> _queue = [];
+  final List<({Uint8List payload, int context, Uint8List? requestId})> _queue =
+      [];
   int lastMs = DateTime.now().millisecondsSinceEpoch;
 
-  void sendPayload(Uint8List payload, int context) {
+  /// Send [payload] as one packet of [context] when it fits, else as a
+  /// Resource flagged as a request or a response for [requestId] (Reticulum
+  /// accepts only such a Resource for a request or its answer). Returns the
+  /// packet's request id (its truncated hash) when it went as one packet.
+  Uint8List? sendPayload(Uint8List payload, int context,
+      {Uint8List? requestId}) {
     if (payload.length <= kRnsRequestInlineMax) {
-      send(link.encrypt(payload, context: context).pack());
-      return;
+      final raw = link.encrypt(payload, context: context).pack();
+      send(raw);
+      return Uint8List.sublistView(
+          RnsPacket.parse(raw)!.packetHash(), 0, kRnsDestHashBytes);
     }
+    final out = (payload: payload, context: context, requestId: requestId);
     if (_tx != null) {
-      _queue.add(payload);
-      return;
+      _queue.add(out);
+      return null;
     }
-    _startTx(payload);
+    _startTx(out);
+    return null;
   }
 
-  void _startTx(Uint8List payload) {
-    final s = RnsResourceSender(link, payload)..prepare();
+  void _startTx(
+      ({Uint8List payload, int context, Uint8List? requestId}) out) {
+    final s = RnsResourceSender(link, out.payload,
+        requestId: out.requestId,
+        isRequest: out.context == RnsContext.request,
+        isResponse: out.context == RnsContext.response)
+      ..prepare();
     _tx = s;
     send(s.advertisementPacket().pack());
   }
@@ -101,14 +120,15 @@ class _LinkPipe {
         if (rx.complete) {
           _rx = null;
           final body = rx.payload;
-          if (body != null) onPayload(body, -1);
+          if (body != null) onPayload(body, -1, null);
         } else if (rx.error != null) {
           _rx = null;
         }
         break;
       case RnsContext.request:
       case RnsContext.response:
-        onPayload(link.decrypt(p), p.context);
+        onPayload(link.decrypt(p), p.context,
+            Uint8List.sublistView(p.packetHash(), 0, kRnsDestHashBytes));
         break;
       default:
         break;
@@ -186,7 +206,8 @@ class RnsRequestServer {
     try {
       final link = await RnsLink.responder(identity, request, arrivalHwMtu: arrivalHwMtu);
       final s = _ServerLink(link);
-      s.pipe = _LinkPipe(link, send, (payload, ctx) => _onRequest(s, payload));
+      s.pipe = _LinkPipe(
+          link, send, (payload, ctx, id) => _onRequest(s, payload, id));
       _links[id] = s;
       final proof = (await link.buildProof()).pack();
       s.proof = proof;
@@ -201,7 +222,14 @@ class RnsRequestServer {
     _links.removeWhere((_, s) => now - s.pipe.lastMs > idle.inMilliseconds);
   }
 
-  Future<void> _onRequest(_ServerLink s, Uint8List packed) async {
+  /// Answer a large response with Reticulum's request id. A Python client
+  /// takes only that; an XPRS client older than this change takes only the
+  /// payload's own hash. Off until the fleet takes both (small answers go
+  /// out under both ids already).
+  static bool pythonRequestIds = false;
+
+  Future<void> _onRequest(
+      _ServerLink s, Uint8List packed, Uint8List? packetId) async {
     Object? decoded;
     try {
       decoded = msgpackDecode(packed);
@@ -212,7 +240,10 @@ class RnsRequestServer {
     final pathHash = decoded[1];
     if (pathHash is! List<int>) return;
     final handler = _handlers[_hex(Uint8List.fromList(pathHash))];
+    // Reticulum's id: the request packet's truncated hash (a Resource: the
+    // payload's, the id this library has always used).
     final rid = RnsCrypto.truncatedHash(packed);
+    final pyRid = packetId ?? rid;
     if (handler == null) {
       log?.call('requests: no handler for a path');
       return;
@@ -224,7 +255,17 @@ class RnsRequestServer {
       log?.call('requests: handler failed: $e');
       return;
     }
-    s.pipe.sendPayload(msgpackEncode([rid, answer]), RnsContext.response);
+    final small = msgpackEncode([pyRid, answer]);
+    if (small.length <= kRnsRequestInlineMax) {
+      s.pipe.sendPayload(small, RnsContext.response);
+      if (!_eqBytes(pyRid, rid)) {
+        s.pipe.sendPayload(msgpackEncode([rid, answer]), RnsContext.response);
+      }
+      return;
+    }
+    final id = pythonRequestIds ? pyRid : rid;
+    s.pipe.sendPayload(msgpackEncode([id, answer]), RnsContext.response,
+        requestId: id);
   }
 }
 
@@ -289,7 +330,7 @@ class RnsRequestClient {
           awaitPathForDest: awaitPathForDest,
           pathWait: const Duration(seconds: 18));
       _link = link;
-      _pipe = _LinkPipe(link, send, _onResponse);
+      _pipe = _LinkPipe(link, send, (payload, ctx, _) => _onResponse(payload, ctx));
       send(link.buildRequest().pack());
     } catch (e) {
       log?.call('requests: open failed: $e');
@@ -323,16 +364,23 @@ class RnsRequestClient {
       RnsCrypto.truncatedHash(utf8.encode(path)),
       data,
     ]);
-    final rid = _hex(RnsCrypto.truncatedHash(packed));
+    final ridBytes = RnsCrypto.truncatedHash(packed);
+    final rid = _hex(ridBytes);
     final c = Completer<Object?>();
     _pending[rid] = c;
-    _pipe!.sendPayload(packed, RnsContext.request);
+    // A Reticulum server answers a one-packet request under the packet's
+    // hash, this library's older servers under the payload's: wait for both.
+    final pid = _pipe!.sendPayload(packed, RnsContext.request,
+        requestId: ridBytes);
+    final alias = pid == null ? null : _hex(pid);
+    if (alias != null) _pending[alias] = c;
     final t = Timer(timeout, () {
       if (!c.isCompleted) c.complete(null);
     });
     final r = await c.future;
     t.cancel();
     _pending.remove(rid);
+    if (alias != null) _pending.remove(alias);
     return r;
   }
 
@@ -386,4 +434,12 @@ class RnsRequestClient {
     }
     _pending.clear();
   }
+}
+
+bool _eqBytes(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }

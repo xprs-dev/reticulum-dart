@@ -53,10 +53,21 @@ Future<Uint8List?> _runTransfer(
   int? corruptIndexEveryTime,
   int maxRounds = 80000000,
   int hwMtu = kRnsMtu,
+  bool compress = false,
+  void Function(RnsResourceReceiver rx, RnsResourceSender tx)? check,
 }) async {
   final (initiator, responder) = await _linkPair(hwMtu: hwMtu);
-  final sender = RnsResourceSender(responder, payload)..prepare();
+  final sender = RnsResourceSender(responder, payload,
+      compress: compress,
+      requestId: compress ? Uint8List(16) : null,
+      isResponse: compress)
+    ..prepare();
   final rx = RnsResourceReceiver(initiator);
+  if (check != null) {
+    rx.ingestAdvertisement(initiator.decrypt(sender.advertisementPacket()));
+    check(rx, sender);
+    return null;
+  }
 
   // Packet queues: toRx = sender→receiver (adv/part/hmu); toTx = receiver→sender
   // (part/HMU requests, segment proofs).
@@ -124,6 +135,24 @@ void main() {
         expect(_sha(got), equals(_sha(payload)), reason: 'bytes differ');
       }, timeout: const Timeout(Duration(minutes: 5)));
     }
+
+    test('a bz2-compressed segment (as Reticulum sends) arrives as it was, '
+        'hash and proof over the data before compression', () async {
+      // 2.5 MB of text: three segments, each compressed on its own.
+      final text = Uint8List.fromList(List.generate(
+          2500000, (i) => 'the quick brown fox '.codeUnitAt(i % 20)));
+      final got = await _runTransfer(text, compress: true);
+      expect(got, isNotNull);
+      expect(_sha(got!), equals(_sha(text)));
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('a response Resource says so, and for which request', () async {
+      await _runTransfer(_bytes(5000), compress: true, check: (rx, tx) {
+        expect(rx.isResponse, isTrue);
+        expect(rx.isRequest, isFalse);
+        expect(rx.requestId, Uint8List(16));
+      });
+    });
 
     test('round-trips an empty payload', () async {
       final got = await _runTransfer(Uint8List(0));

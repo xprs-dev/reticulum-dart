@@ -19,6 +19,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart' show BZip2Encoder;
+
 import 'rns_crypto.dart';
 import 'rns_link.dart';
 import 'rns_packet.dart';
@@ -66,7 +68,24 @@ class RnsResourceSender {
   static const int _collisionGuard = 2 * _windowMax + _hashmapMaxLen;
   int _rmch = 0; // receiver_min_consecutive_height (reset per segment)
 
-  RnsResourceSender(this.link, this.payload);
+  RnsResourceSender(this.link, this.payload,
+      {this.requestId,
+      this.isRequest = false,
+      this.isResponse = false,
+      this.compress = false});
+
+  /// Send each segment bz2-compressed when that makes it smaller, as
+  /// Reticulum does by default. Off by default here: an XPRS receiver older
+  /// than this change cannot read it.
+  final bool compress;
+  bool _segCompressed = false;
+
+  /// The request this Resource carries or answers (advertised as 'q'), and
+  /// which of the two it is: Reticulum accepts only a Resource so flagged for
+  /// a request it sent or a request path it serves.
+  final Uint8List? requestId;
+  final bool isRequest;
+  final bool isResponse;
 
   int get parts => _parts.length;
   int get segmentIndex => _segIndex;
@@ -104,9 +123,18 @@ class RnsResourceSender {
     final start = idx * kMaxEfficientSize;
     final len = math.min(kMaxEfficientSize, payload.length - start);
     final segData = Uint8List.sublistView(payload, start, start + len);
-    final stream = Uint8List(_randomHashSize + len)
+    var body = segData;
+    _segCompressed = false;
+    if (compress) {
+      final c = Uint8List.fromList(BZip2Encoder().encode(segData));
+      if (c.length < segData.length) {
+        body = c;
+        _segCompressed = true;
+      }
+    }
+    final stream = Uint8List(_randomHashSize + body.length)
       ..setRange(0, _randomHashSize, _randomBytes(_randomHashSize))
-      ..setRange(_randomHashSize, _randomHashSize + len, segData);
+      ..setRange(_randomHashSize, _randomHashSize + body.length, body);
     _encrypted = link.tokenEncrypt(stream);
     _mapRandom = _randomBytes(_randomHashSize);
     // Resource hash and proof are over the PLAINTEXT segment data (RNS computes
@@ -146,8 +174,22 @@ class RnsResourceSender {
       ..str('o')..bin(_originalHash) // original (first-segment) hash
       ..str('i')..integer(_segIndex + 1) // segment index (1-based)
       ..str('l')..integer(totalSegments) // total segments
-      ..str('q')..nil() // request id (unused)
-      ..str('f')..integer(0x01) // flags: encrypted
+      ..str('q');
+    final q = requestId;
+    if (q == null) {
+      adv.nil();
+    } else {
+      adv.bin(q);
+    }
+    // Flags (ResourceAdvertisement): encrypted, compressed, split, request,
+    // response, metadata, app flag.
+    final flags = 0x01 |
+        (_segCompressed ? 0x02 : 0) |
+        (totalSegments > 1 ? 0x04 : 0) |
+        (isRequest && q != null ? 0x08 : 0) |
+        (isResponse && q != null ? 0x10 : 0);
+    adv
+      ..str('f')..integer(flags)
       ..str('m')..bin(firstBatch.toBytes()); // first hashmap batch
     return link.encrypt(adv.bytes(), context: RnsContext.resourceAdv);
   }
