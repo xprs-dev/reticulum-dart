@@ -187,6 +187,30 @@ void main() {
       expect(lan.sent, hasLength(1));
     });
   });
+
+  test('with stampAnnounces, each destination is stamped once and kept',
+      () async {
+    final kept = <String, Uint8List>{};
+    RnsStamps.stampAnnounces = true;
+    RnsStamps.saveStamp = (k, v) => kept[k] = v;
+    RnsStamps.loadStamp = (k) => kept[k];
+    addTearDown(() {
+      RnsStamps.stampAnnounces = false;
+      RnsStamps.saveStamp = null;
+      RnsStamps.loadStamp = null;
+    });
+    final id = await RnsIdentity.generate();
+    final a = await RnsAnnounceBuilder.build(id, 'stampkept', const ['a'],
+        appData: Uint8List.fromList('X3ABCD'.codeUnits));
+    final b = await RnsAnnounceBuilder.build(id, 'stampkept', const ['a'],
+        appData: Uint8List.fromList('X3ABCD'.codeUnits));
+    expect(kept, hasLength(1));
+    for (final p in [a, b]) {
+      final ann = await validateAnnounce(RnsPacket.parse(p.pack())!);
+      expect(String.fromCharCodes(ann!.appData), 'X3ABCD');
+      expect(ann.stampValue, greaterThanOrEqualTo(RnsStamps.destinationCost));
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
 
 class _Sink extends RnsInterface {

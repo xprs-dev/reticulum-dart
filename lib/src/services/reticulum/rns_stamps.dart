@@ -192,6 +192,33 @@ class RnsStamps {
     return _atMost(_hash(workblock, stamp), target);
   }
 
+  /// Stamp this node's announces (cost [destinationValue]), as Reticulum
+  /// 1.6 does: a 1.6.2 node drops an unstamped announce. Off until the
+  /// fleet strips stamps: an older XPRS node reads the 18 bytes as part of
+  /// the app_data.
+  static bool stampAnnounces = false;
+
+  /// Where a host keeps destination stamps across restarts (found once per
+  /// destination; about a second on a desktop). Keyed by destination hash.
+  static Uint8List? Function(String destHex)? loadStamp;
+  static void Function(String destHex, Uint8List stamp)? saveStamp;
+
+  static final Map<String, Future<Uint8List?>> _destStamps = {};
+
+  /// The stamp of a destination of this node: kept, else found once.
+  static Future<Uint8List?> destinationStamp(
+      Uint8List destHash, Uint8List publicKey, Uint8List nameHash) {
+    final k = _key(destHash);
+    return _destStamps.putIfAbsent(k, () async {
+      final material = destinationMaterial(destHash, publicKey, nameHash);
+      final kept = loadStamp?.call(k);
+      if (kept != null && valid(kept, destinationCost, material)) return kept;
+      final st = await generate(material, destinationValue);
+      if (st != null) saveStamp?.call(k, st);
+      return st;
+    });
+  }
+
   /// Stamp link requests to destinations that announced a link cost, as
   /// Reticulum 1.6 does (a 1.6.2 destination refuses an unstamped one).
   static bool stampLinkRequests = true;
