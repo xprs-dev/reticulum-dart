@@ -1082,10 +1082,75 @@ class FileTransferNode {
 
   /// Ask one peer for one piece. Completes with the bytes, or null.
   Future<Uint8List?> _requestPiece(
-      _PieceEntry peer, int piece, int pieceSize, int size) async {
-    if (peer.dead) return null;
+      _PieceEntry peer, int piece, int pieceSize, int size) {
     final offset = piece * pieceSize;
     final len = (offset + pieceSize > size) ? size - offset : pieceSize;
+    return _requestRange(peer, offset, len);
+  }
+
+  /// Links kept for [readRange], by provider and file, each closed after
+  /// [rangeIdle] without a read.
+  final Map<String, ({_PieceEntry peer, Timer idle})> _ranges = {};
+  static Duration rangeIdle = const Duration(minutes: 1);
+
+  /// Bytes `[offset, offset+length)` of [fileHash] from [provider], with the
+  /// file's size as the provider holds it now (a file that grows, such as a
+  /// collection's catalog, is read past its first version this way). The
+  /// link is kept for the next range, so a reader going through a file MB by
+  /// MB pays one handshake. Null when the provider is not reached, does not
+  /// hold the file, or holds less than [offset].
+  Future<({Uint8List bytes, int size})?> readRange(
+      RnsIdentity provider, Uint8List fileHash, int offset, int length,
+      {int pieceSize = 1 << 20}) async {
+    final key = '${provider.hexHash}|${_hex(fileHash)}';
+    var r = _ranges.remove(key);
+    r?.idle.cancel();
+    var peer = r?.peer;
+    if (peer != null && peer.dead) peer = null;
+    peer ??= await _openPiecePeer(provider, fileHash, pieceSize);
+    if (peer == null) return null;
+    var size = peer.session.mask?.size ?? 0;
+    if (offset + length > size) {
+      // It may have grown since the link was opened: asked again.
+      final c = Completer<void>();
+      peer.pending = c;
+      peer.session.mask = null;
+      send(peer.session.askHave(pieceSize).pack());
+      try {
+        await c.future.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        _closePiecePeer(peer);
+        return null;
+      }
+      peer.pending = null;
+      size = peer.session.mask?.size ?? 0;
+    }
+    if (offset >= size && !(offset == 0 && size == 0)) {
+      _keepRange(key, peer);
+      return offset == size ? (bytes: Uint8List(0), size: size) : null;
+    }
+    final n = offset + length > size ? size - offset : length;
+    final bytes = n == 0 ? Uint8List(0) : await _requestRange(peer, offset, n);
+    if (bytes == null) {
+      _closePiecePeer(peer);
+      return null;
+    }
+    _keepRange(key, peer);
+    return (bytes: bytes, size: size);
+  }
+
+  void _keepRange(String key, _PieceEntry peer) {
+    _ranges[key] = (
+      peer: peer,
+      idle: Timer(rangeIdle, () {
+        final r = _ranges.remove(key);
+        if (r != null) _closePiecePeer(r.peer);
+      }),
+    );
+  }
+
+  Future<Uint8List?> _requestRange(_PieceEntry peer, int offset, int len) async {
+    if (peer.dead) return null;
     final c = Completer<void>();
     peer.pending = c;
     peer.session.result = null;
