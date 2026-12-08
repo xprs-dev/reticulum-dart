@@ -58,6 +58,29 @@ class RnsStamps {
   /// a stamp for part of the app_data.
   static bool enforceAnnounces = false;
 
+  /// Stamp the path requests this node sends, as Reticulum 1.6 does: a
+  /// 1.6.2 transport node drops an unstamped one. Older nodes read the first
+  /// 48 bytes and ignore the rest.
+  static bool stampPathRequests = true;
+
+  /// Drop path requests without a valid stamp ([pathRequestCost]), as
+  /// Reticulum 1.6.2 does. Off while nodes that do not stamp are around.
+  static bool enforcePathRequests = false;
+
+  /// Whether a path request (dest | transport id | tag | 0xC1 0x00 stamp)
+  /// carries a stamp worth [pathRequestCost].
+  static bool pathRequestStamped(Uint8List data) {
+    const dl = 16;
+    if (data.length != 3 * dl + extHeaderLength + stampLength) return false;
+    if (data[3 * dl] != extMarker) return false;
+    final stamp = Uint8List.sublistView(data, 3 * dl + extHeaderLength);
+    return valid(
+        stamp,
+        pathRequestCost,
+        pathRequestMaterial(Uint8List.sublistView(data, 0, dl),
+            Uint8List.sublistView(data, 2 * dl, 3 * dl)));
+  }
+
   static const int mantissaBits = 33;
   static const int costFpBits = 8;
   static const int costFp = 1 << costFpBits;

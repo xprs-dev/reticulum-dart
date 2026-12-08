@@ -66,6 +66,10 @@ RnsPacket _transported(RnsPacket p) => RnsPacket(
     );
 
 void main() {
+  // Requests are counted as they leave; stamping (Reticulum 1.6) sends them
+  // a moment later, off the isolate. The stamped form is rns_stamps_test's.
+  setUpAll(() => RnsStamps.stampPathRequests = false);
+  tearDownAll(() => RnsStamps.stampPathRequests = true);
   group('a failed delivery invalidates the route', () {
     late _Iface tcp;
     late _Iface ble;

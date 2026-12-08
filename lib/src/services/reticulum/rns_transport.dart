@@ -23,6 +23,7 @@ import 'rns_crypto.dart';
 import 'rns_identity.dart';
 import 'rns_link.dart';
 import 'rns_packet.dart';
+import 'rns_stamps.dart';
 
 /// RNS PATHFINDER_M — maximum hops.
 const int kRnsMaxHops = 128;
@@ -831,16 +832,50 @@ class RnsTransport implements RnsInterfaceRegistry {
     // hops long through another hub, and the hub's own two-hop answer never
     // came (measured 2026-10-15, desktop and phone on rns.wisco.network).
     // A tag of our own on each interface gets each its own answer.
-    for (final iface in _interfaces) {
+    for (final iface in [..._interfaces]) {
       final tag = Uint8List(16);
       for (var i = 0; i < 16; i++) {
         tag[i] = _rng.nextInt(256);
       }
-      // transport-enabled form: dest_hash(16) + our_transport_id(16) + tag(16).
+      if (!RnsStamps.stampPathRequests) {
+        _emitPathRequest(iface, destHash, tag, null);
+        continue;
+      }
+      // Reticulum 1.6 stamps each request for its destination and tag; a
+      // 1.6.2 hub drops one without. Found off the UI isolate (about 57,000
+      // hashes); sent unstamped if none turns up, as the old form still
+      // reaches nodes that do not enforce.
+      final sent = RnsStamps.generate(
+              RnsStamps.pathRequestMaterial(destHash, tag),
+              RnsStamps.pathRequestValue,
+              maxRounds: 1 << 23)
+          .then((st) => _emitPathRequest(iface, destHash, tag, st),
+              onError: (Object _) => _emitPathRequest(iface, destHash, tag, null));
+      _stamping.add(sent);
+      sent.whenComplete(() => _stamping.remove(sent));
+    }
+    log?.call('path request -> ${_hex(destHash)}');
+  }
+
+  final Set<Future<void>> _stamping = {};
+
+  /// Completes when every path request still being stamped has gone out.
+  Future<void> get pathRequestsSent => Future.wait([..._stamping]);
+
+  void _emitPathRequest(
+      RnsInterface iface, Uint8List destHash, Uint8List tag, Uint8List? stamp) {
+    if (!_interfaces.contains(iface)) return; // removed while stamping
+    {
+      // transport-enabled form: dest_hash(16) + our_transport_id(16) + tag(16)
+      // [+ 0xC1 0x00 + stamp(14)].
       final data = BytesBuilder();
       data.add(destHash);
       data.add(transportId ?? Uint8List(16));
       data.add(tag);
+      if (stamp != null) {
+        data.add(const [RnsStamps.extMarker, 0x00]);
+        data.add(stamp);
+      }
       final pkt = RnsPacket(
         destHash: _pathRequestDest,
         data: data.toBytes(),
@@ -853,7 +888,6 @@ class RnsTransport implements RnsInterfaceRegistry {
       );
       iface.send(pkt.pack());
     }
-    log?.call('path request -> ${_hex(destHash)}');
   }
 
   /// A path we routed on did not deliver. Forget it and go looking again.
@@ -1152,6 +1186,13 @@ class RnsTransport implements RnsInterfaceRegistry {
           _eq(p.destHash, _pathRequestDest) &&
           p.data.length >= 16) {
         remember();
+        // Reticulum 1.6: nothing past the stamped form, and, when enforced,
+        // a stamp worth the cost (Transport.inbound, path requests).
+        if (p.data.length > 64) return null;
+        if (RnsStamps.enforcePathRequests &&
+            !RnsStamps.pathRequestStamped(p.data)) {
+          return null;
+        }
         final wanted = Uint8List.sublistView(p.data, 0, 16);
         if (_ifaceByLabel(viaArg)?.quiet ?? false) {
           _quietAskedMs[viaArg] = DateTime.now().millisecondsSinceEpoch;

@@ -48,6 +48,10 @@ Uint8List _pathRequest(Uint8List dest, Uint8List askerTransportId) {
 }
 
 void main() {
+  // Requests are counted as they leave; stamping (Reticulum 1.6) sends them
+  // a moment later, off the isolate. The stamped form is rns_stamps_test's.
+  setUpAll(() => RnsStamps.stampPathRequests = false);
+  tearDownAll(() => RnsStamps.stampPathRequests = true);
   test('a transport node answers for a destination it holds a path to',
       () async {
     final hub = Uint8List(16)..[0] = 0xAB;

@@ -23,6 +23,10 @@ class _FakeIface extends RnsInterface {
 }
 
 void main() {
+  // Requests are counted as they leave; stamping (Reticulum 1.6) sends them
+  // a moment later, off the isolate. The stamped form is rns_stamps_test's.
+  setUpAll(() => RnsStamps.stampPathRequests = false);
+  tearDownAll(() => RnsStamps.stampPathRequests = true);
   late RnsTransport t;
   late _FakeIface lan, hub;
   final a = Uint8List.fromList(List.filled(16, 1));

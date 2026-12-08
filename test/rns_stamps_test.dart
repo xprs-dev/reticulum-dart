@@ -8,7 +8,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart';
-import 'package:reticulum/src/services/reticulum/rns_stamps.dart';
 import 'package:test/test.dart';
 
 Uint8List _hex(String h) => Uint8List.fromList(
@@ -135,4 +134,67 @@ void main() {
       expect(ann.stampValue, isNull);
     });
   });
+
+  group('stamped path requests', () {
+    test('each interface gets its own tag, stamped for it; 64 bytes, as '
+        'Python 1.6 sends', () async {
+      final a = _Sink('a'), b = _Sink('b');
+      final t = RnsTransport(transportId: Uint8List(16)..[0] = 7)
+        ..addInterface(a)
+        ..addInterface(b);
+      final dest = Uint8List.fromList(List.generate(16, (i) => i * 3));
+      t.requestPath(dest);
+      await t.pathRequestsSent;
+      for (final s in [a, b]) {
+        final p = RnsPacket.parse(s.sent.single)!;
+        expect(p.data.length, 64);
+        expect(p.data.sublist(0, 16), dest);
+        expect(p.data[0x30], RnsStamps.extMarker);
+        expect(RnsStamps.pathRequestStamped(p.data), isTrue);
+      }
+      expect(RnsPacket.parse(a.sent.single)!.data.sublist(32, 48),
+          isNot(RnsPacket.parse(b.sent.single)!.data.sublist(32, 48)));
+    });
+
+    test('enforced, an unstamped request is not answered; a stamped one is',
+        () async {
+      final hub = RnsTransport(transportId: Uint8List(16)..[0] = 9);
+      final up = _Sink('up'), lan = _Sink('lan');
+      hub
+        ..addInterface(up)
+        ..addInterface(lan);
+      final x = await RnsIdentity.generate();
+      final ann = await RnsAnnounceBuilder.build(x, 'prstamp', const ['x']);
+      expect(await hub.ingest(ann, 'up'), isNotNull);
+      RnsStamps.enforcePathRequests = true;
+      addTearDown(() => RnsStamps.enforcePathRequests = false);
+
+      Future<RnsPacket> ask({required bool stamped}) async {
+        final s = _Sink('ask');
+        final asker = RnsTransport(transportId: Uint8List(16)..[0] = 1)
+          ..addInterface(s);
+        RnsStamps.stampPathRequests = stamped;
+        addTearDown(() => RnsStamps.stampPathRequests = true);
+        asker.requestPath(ann.destHash);
+        await asker.pathRequestsSent;
+        return RnsPacket.parse(s.sent.single)!;
+      }
+
+      lan.sent.clear();
+      await hub.ingest(await ask(stamped: false), 'lan');
+      expect(lan.sent, isEmpty);
+      await hub.ingest(await ask(stamped: true), 'lan');
+      expect(lan.sent, hasLength(1));
+    });
+  });
+}
+
+class _Sink extends RnsInterface {
+  _Sink(this._label);
+  final String _label;
+  final List<Uint8List> sent = [];
+  @override
+  String get label => _label;
+  @override
+  void send(Uint8List raw) => sent.add(raw);
 }

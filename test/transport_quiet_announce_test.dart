@@ -31,6 +31,10 @@ RnsPacket _pathRequest(Uint8List dest) {
 }
 
 void main() {
+  // Requests are counted as they leave; stamping (Reticulum 1.6) sends them
+  // a moment later, off the isolate. The stamped form is rns_stamps_test's.
+  setUpAll(() => RnsStamps.stampPathRequests = false);
+  tearDownAll(() => RnsStamps.stampPathRequests = true);
   test('own announces reach a quiet client only after it asks for a path',
       () async {
     final lan = _Iface('lan');
