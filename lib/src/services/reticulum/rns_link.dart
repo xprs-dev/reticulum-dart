@@ -138,7 +138,64 @@ class RnsLink {
     link._derivedKey = RnsCrypto.hkdf(64, shared, salt: link.linkId, context: null);
     link._token = RnsToken(link._derivedKey!);
     link.status = RnsLinkStatus.handshake;
+    _noteResponder(link);
     return link;
+  }
+
+  // ── Keepalives (Link.send_keepalive, Reticulum) ─────────────────────────
+  //
+  // Unencrypted, one byte: the initiator sends 0xFF, the responder answers
+  // 0xFE. A Python initiator marks an idle link stale and closes it when no
+  // answer comes (about twelve minutes), so every responder must answer.
+
+  static final Map<String, WeakReference<RnsLink>> _responders = {};
+  static const int _respondersMax = 4096;
+  int _keepaliveAnsweredMs = 0;
+
+  static String _idKey(List<int> id) =>
+      [for (final b in id) b.toRadixString(16).padLeft(2, '0')].join();
+
+  static void _noteResponder(RnsLink link) {
+    if (_responders.length >= _respondersMax) {
+      _responders.removeWhere((_, w) {
+        final l = w.target;
+        return l == null || l.status == RnsLinkStatus.closed;
+      });
+      if (_responders.length >= _respondersMax) {
+        _responders.remove(_responders.keys.first);
+      }
+    }
+    _responders[_idKey(link.linkId!)] = WeakReference(link);
+  }
+
+  /// The keepalive packet of this link: 0xFF from the initiator, 0xFE (the
+  /// answer) from the responder.
+  RnsPacket keepalivePacket({bool answer = false}) => RnsPacket(
+        destHash: linkId!,
+        data: Uint8List.fromList([answer ? 0xFE : 0xFF]),
+        headerType: RnsHeaderType.header1,
+        transportType: RnsTransportType.broadcast,
+        destType: RnsDestType.link,
+        packetType: RnsPacketType.data,
+        context: RnsContext.keepalive,
+      );
+
+  /// The answer to [p] when it is an initiator's keepalive (0xFF) on a link
+  /// this node answers as responder; null otherwise. One answer per link in
+  /// five seconds at most. The host sends it back and still hands [p] on.
+  static RnsPacket? keepaliveAnswer(RnsPacket p) {
+    if (p.destType != RnsDestType.link ||
+        p.context != RnsContext.keepalive ||
+        p.data.length != 1 ||
+        p.data[0] != 0xFF) {
+      return null;
+    }
+    final l = _responders[_idKey(p.destHash)]?.target;
+    if (l == null || l.status != RnsLinkStatus.active) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - l._keepaliveAnsweredMs < 5000) return null;
+    l._keepaliveAnsweredMs = now;
+    return l.keepalivePacket(answer: true);
   }
 
   /// Build the LRPROOF packet to send back to the initiator (responder side).

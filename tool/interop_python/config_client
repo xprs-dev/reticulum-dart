@@ -1,0 +1,11 @@
+[reticulum]
+  enable_transport = No
+  share_instance = No
+[logging]
+  loglevel = 2
+[interfaces]
+  [[TCP Client]]
+    type = TCPClientInterface
+    enabled = yes
+    target_host = 127.0.0.1
+    target_port = 47712

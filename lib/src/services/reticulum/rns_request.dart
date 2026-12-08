@@ -306,7 +306,7 @@ class RnsRequestClient {
       _keepalive = Timer.periodic(const Duration(minutes: 2), (_) {
         final l = _link;
         if (l != null && isOpen) {
-          send(l.encrypt(Uint8List.fromList([0xFF]), context: RnsContext.keepalive).pack());
+          send(l.keepalivePacket().pack()); // plaintext, as Reticulum
         }
       });
     }
