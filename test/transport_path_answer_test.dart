@@ -127,4 +127,66 @@ void main() {
         reason: 'the asker is on the side that taught us — it would learn '
             'nothing and we would loop');
   });
+
+  test('a destination it does not know is asked on, and the asker answered '
+      'when the path comes back', () async {
+    // Bench 2026-12-08: reader R behind hub T, holder H a client of hub S,
+    // S being T's hub. T knew no path to H and stayed silent; nothing could
+    // ever answer R.
+    final hub = Uint8List(16)..[0] = 0xCD;
+    final up = _FakeIface('tcp'); // toward the hub that has H
+    final lan = _FakeIface('lan'); // the asker
+    final radio = _EdgeIface('ble');
+    final t = RnsTransport(transportId: hub)
+      ..addInterface(up)
+      ..addInterface(lan)
+      ..addInterface(radio);
+    final h = await RnsIdentity.generate();
+    final ann = await RnsAnnounceBuilder.build(h, 'pathanswer', const ['h']);
+
+    await t.ingest(
+        RnsPacket.parse(_pathRequest(ann.destHash, Uint8List(16)))!, 'lan');
+    expect(lan.sent, isEmpty, reason: 'nothing to answer yet');
+    expect(radio.sent, isEmpty, reason: 'never asked on an edge radio');
+    final asked = up.sent.map(RnsPacket.parse).single!;
+    expect(asked.data.sublist(0, 16), ann.destHash,
+        reason: 'asked on toward the other hub, for the same destination');
+    expect(asked.data.sublist(16, 32), hub, reason: 'as this node');
+    expect(t.pathDiscoveries, 1);
+
+    // Asked again within the gap: the asker is kept, nothing more goes out.
+    await t.ingest(
+        RnsPacket.parse(_pathRequest(ann.destHash, Uint8List(16)..[1] = 1))!,
+        'lan');
+    expect(up.sent.length, 1);
+
+    // The other hub answers; the asker gets the path through this node.
+    expect(await t.ingest(ann, 'tcp'), isNotNull);
+    // (Its ordinary rebroadcast may go too; the answer is the path response.)
+    final reply = lan.sent.map(RnsPacket.parse).singleWhere(
+        (r) => r!.context == RnsContext.pathResponse)!;
+    expect(reply.destHash, ann.destHash);
+    expect(reply.context, RnsContext.pathResponse);
+    expect(reply.transportId, hub);
+  });
+
+  test('a leaf asks on for nobody', () async {
+    final up = _FakeIface('tcp');
+    final lan = _FakeIface('lan');
+    final leaf = RnsTransport()
+      ..addInterface(up)
+      ..addInterface(lan);
+    final h = await RnsIdentity.generate();
+    final ann = await RnsAnnounceBuilder.build(h, 'pathanswer', const ['h']);
+    await leaf.ingest(
+        RnsPacket.parse(_pathRequest(ann.destHash, Uint8List(16)))!, 'lan');
+    expect(up.sent, isEmpty);
+    expect(leaf.pathDiscoveries, 0);
+  });
+}
+
+class _EdgeIface extends _FakeIface {
+  _EdgeIface(super.label);
+  @override
+  bool get edge => true;
 }

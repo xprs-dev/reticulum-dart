@@ -58,3 +58,13 @@ Pieces worth reusing before writing new code. Keep this list current.
   null, so fetchers use pieces. `test/async_source_test.dart`.
 - **`CompositeFileSource`**: several sources under one, first hit wins; it is
   both kinds, so an async child is reached and sync children answer first.
+
+## Path discovery for others — `RnsTransport._discoverFor` / `_answerWaiters`
+
+A transport node asked for a path it does not know asks on (every other
+data-carrying interface; never back, never onto an edge radio or a quiet
+client), at most once per 20 s per destination, keeps the asker for 30 s, and
+answers it from the same hook that records a learned path (`onPathChanged`
+sites). Own destinations (`_own`, filled by `sendAnnounce`) are never asked on.
+The pattern — remember who waits, answer on the event that resolves it, bound
+both maps — fits any request a node relays for others.

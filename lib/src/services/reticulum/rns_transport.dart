@@ -396,6 +396,8 @@ class RnsTransport implements RnsInterfaceRegistry {
   void sendAnnounce(Uint8List raw, Uint8List destHash, {bool uplinks = true}) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final d = _hex(destHash);
+    // Ours: a request for it is the host's to answer, never asked on.
+    if (_own.add(d) && _own.length > _maxDiscoveries) _own.remove(_own.first);
     for (final i in _interfaces) {
       if (!i.uplink) {
         // A quiet client pays for every byte (a browser on a phone's data
@@ -1042,6 +1044,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       announceData: transportId != null ? p.data : existing.announceData,
     );
     onPathChanged?.call(_paths[key]!);
+    if (_pathWaiters.isNotEmpty) _answerWaiters(key);
     // And the identity-level work a fresh announce would have done: pin the
     // fast interface and pull every sibling destination of this peer onto it,
     // so the NEXT link request (which follows its own dest's path) goes local.
@@ -1164,6 +1167,14 @@ class RnsTransport implements RnsInterfaceRegistry {
         // replayed with our transport id: the asker then addresses X through
         // us, and our _maybeForward carries it the rest of the way.
         _answerPathRequestForOthers(wanted, viaArg);
+        // And for one we do NOT know: ask on, and answer the asker when the
+        // path comes back (path discovery, as Reticulum's transport nodes
+        // do). Without it a client of one hub could never reach a client of
+        // another: the hubs pass on no client's announces, and the request
+        // stopped at the first node that had not heard the destination
+        // (bench 2026-12-08: a reader behind archiver T could not reach the
+        // phone holding a file, a client of archiver S, T's own hub).
+        _discoverFor(wanted, viaArg);
         return null;
       }
       remember();
@@ -1379,6 +1390,7 @@ class RnsTransport implements RnsInterfaceRegistry {
         announceData: transportId != null ? p.data : null,
       );
       onPathChanged?.call(_paths[key]!);
+      if (_pathWaiters.isNotEmpty) _answerWaiters(key);
       // Evict the oldest entries past the cap (insertion order = age).
       while (_paths.length > _maxPaths) {
         _paths.remove(_paths.keys.first);
@@ -1455,6 +1467,96 @@ class RnsTransport implements RnsInterfaceRegistry {
   }
 
   int _pathAnswersServed = 0;
+
+  /// This node's own destinations, as it announces them ([sendAnnounce]).
+  final Set<String> _own = <String>{};
+
+  /// Path discovery: when each destination was last asked on for others.
+  final Map<String, int> _discoveredAt = {};
+
+  /// Who asked for a destination this node did not know, by destination,
+  /// then interface label, with when: answered as the path arrives.
+  final Map<String, Map<String, int>> _pathWaiters = {};
+
+  /// How long an asker waits for a path asked on its behalf, and the
+  /// least gap between two asks on for one destination.
+  static const int _discoverWaitMs = 30000;
+  static const int _discoverGapMs = 20000;
+  static const int _maxDiscoveries = 512;
+
+  /// How many path requests this node asked on for others.
+  int get pathDiscoveries => _pathDiscoveries;
+  int _pathDiscoveries = 0;
+
+  /// [wanted] was asked for on [via] and this node knows no path to it: ask
+  /// on every other interface that carries data (never back where it came
+  /// from, never onto an edge radio or a quiet client), at most once per [_discoverGapMs] per
+  /// destination, and keep the asker to answer when the path arrives
+  /// ([_answerWaiters]). A transport node only, as a leaf does no
+  /// transport work for others.
+  void _discoverFor(Uint8List wanted, String via) {
+    final myId = transportId;
+    if (myId == null || _passive) return;
+    if (edgeBridge && !edgeQuiet) return;
+    final key = _hex(wanted);
+    if (_paths.containsKey(key) || _own.contains(key)) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final waiters = _pathWaiters.putIfAbsent(key, () => <String, int>{});
+    waiters[via] = nowMs;
+    while (_pathWaiters.length > _maxDiscoveries) {
+      _pathWaiters.remove(_pathWaiters.keys.first);
+    }
+    final last = _discoveredAt[key];
+    if (last != null && nowMs - last < _discoverGapMs) return;
+    _discoveredAt.remove(key);
+    _discoveredAt[key] = nowMs;
+    while (_discoveredAt.length > _maxDiscoveries) {
+      _discoveredAt.remove(_discoveredAt.keys.first);
+    }
+    var sent = 0;
+    for (final iface in _interfaces) {
+      // A quiet client (a browser through a gateway) gets only what it
+      // asked for: a request of somebody else's is not that.
+      if (iface.label == via || iface.edge || iface.announceOnly || iface.quiet) {
+        continue;
+      }
+      final tag = Uint8List(16);
+      for (var i = 0; i < 16; i++) {
+        tag[i] = _rng.nextInt(256);
+      }
+      final data = BytesBuilder()
+        ..add(wanted)
+        ..add(myId)
+        ..add(tag);
+      iface.send(RnsPacket(
+        destHash: _pathRequestDest,
+        data: data.toBytes(),
+        headerType: RnsHeaderType.header1,
+        transportType: RnsTransportType.broadcast,
+        destType: RnsDestType.plain,
+        packetType: RnsPacketType.data,
+        context: RnsContext.none,
+        hops: 0,
+      ).pack());
+      sent++;
+    }
+    if (sent > 0) _pathDiscoveries++;
+  }
+
+  /// A path to [key] was learned: every asker still waiting for it gets the
+  /// answer it asked for ([_discoverFor]).
+  void _answerWaiters(String key) {
+    final waiters = _pathWaiters.remove(key);
+    if (waiters == null) return;
+    final e = _paths[key];
+    if (e == null) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final w in waiters.entries) {
+      if (nowMs - w.value > _discoverWaitMs) continue;
+      _pathAnswerAt.remove(key); // each asker gets its answer
+      _answerPathRequestForOthers(e.destHash, w.key);
+    }
+  }
 
   /// How many path requests we answered for OTHER stations — the number that
   /// says whether being a transport node is doing anybody any good.
