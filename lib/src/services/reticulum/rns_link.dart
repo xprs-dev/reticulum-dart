@@ -20,6 +20,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'rns_crypto.dart';
+import 'rns_stamps.dart';
+import 'rns_stamped_key.dart';
 import 'rns_identity.dart';
 import 'rns_packet.dart';
 
@@ -192,10 +194,21 @@ class RnsLink {
   ) async {
     final destHash = RnsDestination.hash(destinationIdentity, appName, aspects);
     final link = RnsLink._(destinationIdentity, destHash);
-    final x = await RnsCrypto.x25519Generate();
+    link._edPub = await _ephemeralEdPub();
+    // Reticulum 1.6: a destination that announced a link cost takes only a
+    // request whose ephemeral X25519 key is a stamp for it (dest hash +
+    // ephemeral Ed25519 key). Unstamped when none turns up: an older node
+    // still takes it.
+    final cost = RnsStamps.stampLinkRequests
+        ? RnsStamps.linkCostOf(destHash)
+        : null;
+    final x = (cost != null && cost > 0
+            ? await generateStampedKey(
+                Uint8List.fromList([...destHash, ...link._edPub]), cost)
+            : null) ??
+        await RnsCrypto.x25519Generate();
     link._xPrv = x.priv;
     link._xPub = x.pub;
-    link._edPub = await _ephemeralEdPub();
     return link;
   }
 

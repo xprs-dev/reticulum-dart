@@ -249,6 +249,7 @@ Future<RnsAnnounce?> validateAnnounce(
       p.destHash, publicKey, nameHash, appData, RnsStamps.announceCost);
   if (RnsStamps.enforceAnnounces && st?.valid != true) return null;
   final valid = st != null && st.valid;
+  if (valid) RnsStamps.noteLinkCost(p.destHash, st.linkCost);
   return RnsAnnounce(
     destHash: Uint8List.fromList(p.destHash),
     publicKey: Uint8List.fromList(publicKey),

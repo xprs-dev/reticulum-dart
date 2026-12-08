@@ -192,6 +192,36 @@ class RnsStamps {
     return _atMost(_hash(workblock, stamp), target);
   }
 
+  /// Stamp link requests to destinations that announced a link cost, as
+  /// Reticulum 1.6 does (a 1.6.2 destination refuses an unstamped one).
+  static bool stampLinkRequests = true;
+
+  // The link cost each destination announced with a valid stamp (Python's
+  // Identity.recall_link_cost), newest last, bounded.
+  static final Map<String, double> _linkCosts = {};
+  static const int _linkCostsMax = 4096;
+
+  static String _key(List<int> d) =>
+      [for (final b in d) b.toRadixString(16).padLeft(2, '0')].join();
+
+  /// Remember the link cost [destHash] announced.
+  static void noteLinkCost(List<int> destHash, double cost) {
+    final k = _key(destHash);
+    _linkCosts.remove(k);
+    _linkCosts[k] = cost;
+    if (_linkCosts.length > _linkCostsMax) {
+      _linkCosts.remove(_linkCosts.keys.first);
+    }
+  }
+
+  /// The link cost [destHash] announced, null when it announced none.
+  static double? linkCostOf(List<int> destHash) => _linkCosts[_key(destHash)];
+
+  /// Whether sha256([workblock] + [stamp]) is at most [target] (from
+  /// [targetBytes]).
+  static bool meets(List<int> workblock, List<int> stamp, Uint8List target) =>
+      _atMost(_hash(workblock, stamp), target);
+
   static bool _atMost(List<int> h, List<int> target) {
     for (var i = 0; i < 32; i++) {
       if (h[i] != target[i]) return h[i] < target[i];

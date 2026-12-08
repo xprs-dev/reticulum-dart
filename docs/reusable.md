@@ -82,3 +82,8 @@ both maps — fits any request a node relays for others.
   `announceStamp` (`rns_announce.dart`).
 - Vectors come from Python itself: `tool/stamp_vectors.py` →
   `test/fixtures/stamps_rns_1_6_2.json`.
+- Stamped link keys: `generateStampedKey(material, cost)` (`rns_stamped_key.dart`)
+  walks private keys by 8 with x-only Montgomery differential additions
+  (~54 µs a key against a full X25519 each); `RnsStamps.linkCostOf(dest)`
+  recalls what a destination announced. `tool/interop_python/` checks the
+  stamped forms against a live Python node.
