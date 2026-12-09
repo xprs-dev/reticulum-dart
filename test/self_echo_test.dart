@@ -74,4 +74,45 @@ void main() {
     expect(t.pathFor(ann.destHash)!.nextHop, other);
     expect(t.selfEchoDropped, 0);
   });
+
+  test('our own destination, come back through a hub, is no path and is not '
+      'forwarded', () async {
+    final me = Uint8List(16)..[0] = 0x99;
+    final hub = Uint8List(16)..[0] = 0x22;
+    final tcp = _FakeIface('tcp');
+    final t = RnsTransport(transportId: me)..addInterface(tcp);
+
+    final self = await RnsIdentity.generate();
+    final ann = await RnsAnnounceBuilder.build(self, 'selfecho', const ['door']);
+    t.sendAnnounce(ann.pack(), ann.destHash);
+    tcp.sent.clear();
+
+    // The hub re-airs our announce back to us, tagged with ITS id (bench
+    // 2026-12-09: a desktop held "its own door via n5, 3 hops").
+    final back = RnsPacket(
+      destHash: ann.destHash,
+      data: ann.data,
+      packetType: RnsPacketType.announce,
+      headerType: RnsHeaderType.header2,
+      transportType: RnsTransportType.transport,
+      transportId: hub,
+      hops: 2,
+    );
+    await t.ingest(back, 'tcp');
+    expect(t.pathFor(ann.destHash), isNull,
+        reason: 'a path to ourselves is none');
+
+    // A link request for that destination, addressed through us, stays here.
+    final req = RnsPacket(
+      destHash: ann.destHash,
+      data: Uint8List(64),
+      packetType: RnsPacketType.linkRequest,
+      headerType: RnsHeaderType.header2,
+      transportType: RnsTransportType.transport,
+      transportId: me,
+      hops: 2,
+    );
+    await t.ingest(req, 'tcp');
+    expect(tcp.sent, isEmpty, reason: 'never sent back out to the hub');
+  });
 }

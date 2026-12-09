@@ -404,6 +404,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     final d = _hex(destHash);
     // Ours: a request for it is the host's to answer, never asked on.
     if (_own.add(d) && _own.length > _maxDiscoveries) _own.remove(_own.first);
+    _paths.remove(d); // a path to ourselves, learned before, is none
     for (final i in _interfaces) {
       if (!i.uplink) {
         // A quiet client pays for every byte (a browser on a phone's data
@@ -1023,6 +1024,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     if (p.packetType != RnsPacketType.announce) return true;
     if (_isAnnounceOnly(via)) return true; // can't carry data — never a path
     final key = _hex(p.destHash);
+    if (_own.contains(key)) return true; // ours: never a path (see ingest)
     final existing = _paths[key];
     if (existing == null) return false; // nothing to upgrade — ingest it fully
     final idHex = _hex(existing.identity.hash);
@@ -1390,7 +1392,13 @@ class RnsTransport implements RnsInterfaceRegistry {
     final existingAnnounceOnly =
         existing != null && _isAnnounceOnly(existing.via);
     final bool replace;
-    if (existing == null) {
+    if (_own.contains(key)) {
+      // Our own destination, its announce come back through a hub: never a
+      // path. Learned, it sent every link request for us back out to that
+      // hub, and nobody could open a link to this node (bench 2026-12-09: a
+      // desktop behind n5 held "f763aec5 via n5, 3 hops" for its own door).
+      replace = false;
+    } else if (existing == null) {
       replace = true;
     } else if (viaAnnounceOnly && !existingAnnounceOnly) {
       replace = false;
@@ -1645,6 +1653,8 @@ class RnsTransport implements RnsInterfaceRegistry {
         p.transportId != null &&
         _eq(p.transportId!, myId) &&
         p.transportType == RnsTransportType.transport) {
+      // Addressed to one of ours: it is delivered here, never sent on.
+      if (_own.contains(_hex(p.destHash))) return false;
       final path = _paths[_hex(p.destHash)];
       if (path == null) return false; // no route to the destination
       final outIface = _ifaceByLabel(path.via);
