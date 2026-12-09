@@ -212,6 +212,7 @@ class RnsRequestServer {
       final proof = (await link.buildProof()).pack();
       s.proof = proof;
       send(proof);
+      log?.call('requests: link ${id.substring(0, 8)} accepted, proof sent');
     } catch (e) {
       log?.call('requests: accept failed: $e');
     }
@@ -338,7 +339,11 @@ class RnsRequestClient {
       return false;
     }
     final t = Timer(timeout, () {
-      if (!done.isCompleted) done.complete(false);
+      if (done.isCompleted) return;
+      final l = _link;
+      log?.call('requests: no proof from ${_hex(l?.destHash ?? Uint8List(0)).padRight(8).substring(0, 8)} '
+          'within ${timeout.inSeconds}s (path: ${l == null ? false : hasPathForDest?.call(l.destHash)})');
+      done.complete(false);
     });
     final ok = await done.future;
     t.cancel();
