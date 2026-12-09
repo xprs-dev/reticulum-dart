@@ -129,8 +129,9 @@ void main() {
     t.removeInterface(first);
     final second = _FakeIface('tcps#2');
     t.addInterface(second);
-    final a2 = await RnsAnnounceBuilder.build(peer, 'selfecho', const ['door']);
-    await t.ingest(a2, 'tcps#2');
+    // The same announce again (a node re-sends the one it built, or a hub
+    // relays the copy already seen): only the dedup path sees it.
+    await t.ingest(RnsPacket.parse(a1.pack())!, 'tcps#2');
     expect(t.pathFor(a1.destHash)!.via, 'tcps#2',
         reason: 'a path through a closed connection is no path');
   });
