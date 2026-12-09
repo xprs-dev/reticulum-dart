@@ -1108,7 +1108,11 @@ class FileTransferNode {
     var peer = r?.peer;
     if (peer != null && peer.dead) peer = null;
     peer ??= await _openPiecePeer(provider, fileHash, pieceSize);
-    if (peer == null) return null;
+    if (peer == null) {
+      log?.call('files: range of ${_hex(fileHash).substring(0, 8)} from '
+          '${provider.hexHash.substring(0, 8)}: no link or no answer to have');
+      return null;
+    }
     var size = peer.session.mask?.size ?? 0;
     if (offset + length > size) {
       // It may have grown since the link was opened: asked again.
@@ -1132,6 +1136,8 @@ class FileTransferNode {
     final n = offset + length > size ? size - offset : length;
     final bytes = n == 0 ? Uint8List(0) : await _requestRange(peer, offset, n);
     if (bytes == null) {
+      log?.call('files: range of ${_hex(fileHash).substring(0, 8)} '
+          '[$offset+$n of $size]: no bytes came');
       _closePiecePeer(peer);
       return null;
     }
