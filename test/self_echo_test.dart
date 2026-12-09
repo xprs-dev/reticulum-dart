@@ -115,4 +115,23 @@ void main() {
     await t.ingest(req, 'tcp');
     expect(tcp.sent, isEmpty, reason: 'never sent back out to the hub');
   });
+
+  test('a client that reconnects is reached on its new connection', () async {
+    final me = Uint8List(16)..[0] = 0x99;
+    final first = _FakeIface('tcps#1');
+    final t = RnsTransport(transportId: me)..addInterface(first);
+    final peer = await RnsIdentity.generate();
+    final a1 = await RnsAnnounceBuilder.build(peer, 'selfecho', const ['door']);
+    await t.ingest(a1, 'tcps#1');
+    expect(t.pathFor(a1.destHash)!.via, 'tcps#1');
+
+    // The client's socket closes; it comes back on a new one and announces.
+    t.removeInterface(first);
+    final second = _FakeIface('tcps#2');
+    t.addInterface(second);
+    final a2 = await RnsAnnounceBuilder.build(peer, 'selfecho', const ['door']);
+    await t.ingest(a2, 'tcps#2');
+    expect(t.pathFor(a1.destHash)!.via, 'tcps#2',
+        reason: 'a path through a closed connection is no path');
+  });
 }

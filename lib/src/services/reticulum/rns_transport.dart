@@ -1027,6 +1027,8 @@ class RnsTransport implements RnsInterfaceRegistry {
     if (_own.contains(key)) return true; // ours: never a path (see ingest)
     final existing = _paths[key];
     if (existing == null) return false; // nothing to upgrade — ingest it fully
+    // Its interface is gone (a client that reconnected): ingest it fully.
+    if (_ifaceByLabel(existing.via) == null) return false;
     final idHex = _hex(existing.identity.hash);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 
@@ -1378,7 +1380,14 @@ class RnsTransport implements RnsInterfaceRegistry {
       }
     }
     final key = _hex(ann.destHash);
-    final existing = _paths[key];
+    final held = _paths[key];
+    // A path through an interface that is gone is none: a client that
+    // reconnected comes back on a new connection, and its announce there
+    // lost to the dead one (same hops, same medium), so every link request
+    // for it went into the closed socket (bench 2026-12-09: the Pi archiver
+    // held a desktop "via tcps#1" after it had reconnected as tcps#2).
+    final existing =
+        held != null && _ifaceByLabel(held.via) == null ? null : held;
     // Path preference. A path's usefulness for DATA depends on whether the
     // interface it was heard on can carry data: the LAN UDP interface is
     // announce-only (it drops all non-announce packets), so a path learned there
