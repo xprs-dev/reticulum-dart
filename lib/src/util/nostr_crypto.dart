@@ -268,7 +268,8 @@ class NostrCrypto {
 
   /// Whether [callsign] could have been derived from [publicKeyHex].
   ///
-  /// Strips the device suffix first, then the `X1` to `X5` prefix, and checks
+  /// Strips the device suffix first, then the `X1` to `X6` prefix (X5 a
+  /// group, X6 a collection: both self-derived from their own key), and checks
   /// the remainder against the key's bech32 encoding at that length.
   ///
   /// **This answers "could this key produce this label", not "is this the
@@ -282,7 +283,7 @@ class NostrCrypto {
   /// this function, is what stops one person from wearing four names.
   ///
   /// Returns false for a callsign that is not self-derived -- a licensed
-  /// `CT1ABC-9` or `G0XYZ/P` carries no `X1` to `X5` prefix and is bound to a
+  /// `CT1ABC-9` or `G0XYZ/P` carries no `X1` to `X6` prefix and is bound to a
   /// key by other means (spec section 6.4.2), so this test does not apply.
   /// That is not the observer refusing to name such a station: the app keeps
   /// the binding a verified `t:identity` gave it and believes the announced
@@ -295,7 +296,8 @@ class NostrCrypto {
         prefix != 'X2' &&
         prefix != 'X3' &&
         prefix != 'X4' &&
-        prefix != 'X5') {
+        prefix != 'X5' &&
+        prefix != 'X6') {
       return false;
     }
     final chars = bare.substring(2);

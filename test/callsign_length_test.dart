@@ -145,10 +145,12 @@ void main() {
       }
     });
 
-    test('accepts every self-derived prefix, X1 X2 X3 X4 X5', () {
+    test('accepts every self-derived prefix, X1 X2 X3 X4 X5 X6', () {
       // X2 was missing from this list AND from the whitelist, so a movable
       // station's callsign (deriveMobileCallsign mints them) never verified.
-      for (final p in ['X1', 'X2', 'X3', 'X4', 'X5']) {
+      // X6, a collection (XPRS.md 10.11), signs its own t:identity and
+      // t:mailbox: an archiver must learn its key to check them.
+      for (final p in ['X1', 'X2', 'X3', 'X4', 'X5', 'X6']) {
         expect(NostrCrypto.callsignMatchesKey('$p${body.substring(0, 4)}', hex),
             isTrue,
             reason: p);
