@@ -45,6 +45,13 @@ Pieces worth reusing before writing new code. Keep this list current.
   inline on the web (no isolates there); `test/web_crypto_test.dart` checks
   the crypto compiled to JavaScript, in Chromium (`-p chrome`, with
   `CHROME_EXECUTABLE=/usr/bin/chromium`).
+- **`xprsVerifyStationProof(proofJson, call, nonce)`**
+  (`util/xprs_station_proof.dart`): what a browser checks of a station's
+  `/xprs/prove` answer, plain Dart so the VM tests it and the core's station
+  test feeds it a real proof. Its small wire reader follows XPRS.md 4 (`m:`,
+  then `sig:` and `via:` read off the end, the old order too); reuse it
+  rather than a "`m:` is the rest of the line" reader, which broke every
+  xprs.dev/in/ link on 2026-12-10.
 
 ## File sources (2026-11-30)
 
