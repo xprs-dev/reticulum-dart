@@ -19,6 +19,36 @@ class RnsGatewayClient {
       : iface = RnsFrameInterface('gateway', sendFrame, uplink: true),
         transport = RnsTransport(log: log) {
     transport.addInterface(iface);
+    transport.onPathChanged = (e) {
+      final w = _pathWaiters.remove(_key(e.destHash));
+      if (w == null) return;
+      for (final c in w) {
+        if (!c.isCompleted) c.complete(true);
+      }
+    };
+  }
+
+  /// Opens waiting for the path they asked the gateway for. Without the wait
+  /// a link to any station but the gateway's own went out at once, with no
+  /// next hop, as if the station were on the browser's own wire (HEADER_1),
+  /// and the gateway rightly forwarded nothing; the answer came a moment later
+  /// and nobody looked at it again.
+  final Map<String, List<Completer<bool>>> _pathWaiters = {};
+  static String _key(Uint8List b) =>
+      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+  /// True once a path to [dest] is held: at once when it is, else when the
+  /// gateway's answer arrives; false after [within].
+  Future<bool> awaitPath(Uint8List dest, Duration within) async {
+    if (transport.hasPath(dest)) return true;
+    final key = _key(dest);
+    final c = Completer<bool>();
+    (_pathWaiters[key] ??= []).add(c);
+    final ok = await c.future.timeout(within, onTimeout: () => false);
+    final l = _pathWaiters[key];
+    l?.remove(c);
+    if (l != null && l.isEmpty) _pathWaiters.remove(key);
+    return ok || transport.hasPath(dest);
   }
 
   final void Function(String msg)? log;
@@ -61,6 +91,7 @@ class RnsGatewayClient {
       hasPathForDest: transport.hasPath,
       requestPath: (h) => transport.requestPath(h, force: true),
       nextHopMtuForDest: transport.nextHopInterfaceHwMtu,
+      awaitPathForDest: awaitPath,
       log: log,
     );
     _clients.add(c);
