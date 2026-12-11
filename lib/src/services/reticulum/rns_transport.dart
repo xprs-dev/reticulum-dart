@@ -698,7 +698,13 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// A path was learned, replaced or repointed. The transport isolate mirrors
   /// paths to the main isolate on this, not by sweeping the table on a clock.
   void Function(RnsPathEntry e)? onPathChanged;
-  int _lastPathAnswerMs = 0;
+  /// When each destination's path request was last handed up, so the same
+  /// one is handed up at most once in 2 s. Per destination, never one clock
+  /// for all: a node on a public hub hears others' requests every second,
+  /// and a request for its own destination always fell inside the window
+  /// another one had opened, so nobody could ever ask it for a path (a
+  /// browser's link to a phone's or a desktop's xprs/wapp, 2026-12-11).
+  final Map<String, int> _pathAskedAt = {};
   final Random _rng = Random.secure();
 
   // ── Asking for a path costs the whole radio ──────────────────────────────
@@ -1204,8 +1210,12 @@ class RnsTransport implements RnsInterfaceRegistry {
         final cb = onPathRequest;
         if (cb != null) {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
-          if (nowMs - _lastPathAnswerMs > 2000) {
-            _lastPathAnswerMs = nowMs;
+          final key = _hex(wanted);
+          if (nowMs - (_pathAskedAt[key] ?? 0) > 2000) {
+            if (_pathAskedAt.length >= 512) {
+              _pathAskedAt.removeWhere((_, at) => nowMs - at > 2000);
+            }
+            _pathAskedAt[key] = nowMs;
             cb(wanted);
           }
         }
