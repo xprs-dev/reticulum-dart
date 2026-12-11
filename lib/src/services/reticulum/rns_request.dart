@@ -189,8 +189,32 @@ class RnsRequestServer {
     return true;
   }
 
+  /// Handshakes under way, by link id. The same LINKREQUEST often arrives
+  /// twice (the LAN and a hub, ms apart), and the handshake awaits: a second
+  /// copy that started its own made a second link under the same id, with
+  /// other keys, and the asker's frames stopped decrypting ("Token HMAC was
+  /// invalid"). The second copy waits for the first and sends its proof.
+  final Map<String, Future<void>> _accepting = {};
+
   Future<void> _accept(RnsPacket request, int arrivalHwMtu) async {
     final id = _hex(RnsLink.linkIdFromRequest(request));
+    final running = _accepting[id];
+    if (running != null) {
+      await running;
+      final proof = _links[id]?.proof;
+      if (proof != null) send(proof);
+      return;
+    }
+    final f = _acceptOnce(id, request, arrivalHwMtu);
+    _accepting[id] = f;
+    try {
+      await f;
+    } finally {
+      _accepting.remove(id);
+    }
+  }
+
+  Future<void> _acceptOnce(String id, RnsPacket request, int arrivalHwMtu) async {
     final known = _links[id];
     if (known != null) {
       // The same LINKREQUEST on another interface: the cached proof, no new crypto.

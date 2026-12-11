@@ -499,12 +499,30 @@ class RelayNode {
     // full handshakes. Re-send the CACHED proof bytes instead — re-calling
     // buildProof would sign again, which is the very cost we are avoiding.
     final id = _hex(RnsLink.linkIdFromRequest(request));
+    // A copy arriving during the first one's handshake waits for it: two
+    // handshakes made two links under one id, with other keys
+    // (RnsRequestServer `_accepting`).
+    final running = _accepting[id];
+    if (running != null) await running;
     final known = _in[id];
     if (known != null) {
       final proof = known.proof;
       if (proof != null) send(proof);
       return;
     }
+    if (running != null) return;
+    final f = _acceptOnce(id, request);
+    _accepting[id] = f;
+    try {
+      await f;
+    } finally {
+      _accepting.remove(id);
+    }
+  }
+
+  final Map<String, Future<void>> _accepting = {};
+
+  Future<void> _acceptOnce(String id, RnsPacket request) async {
     try {
       final link = await RnsLink.responder(identity, request);
       final rl = _RelayLink(link, send, (msg) => _serve(link, msg));

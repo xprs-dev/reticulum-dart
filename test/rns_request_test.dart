@@ -74,4 +74,44 @@ void main() {
       expect(server.openLinks, 1);
     });
   }
+
+  test('a link request heard twice at once (the LAN and a hub) is one link '
+      'whose frames still decrypt', () async {
+    final station = await RnsIdentity.generate();
+    final dest = RnsDestination.hash(station, 'xprs', ['wapp']);
+    late RnsRequestServer server;
+    late RnsRequestClient client;
+    final proofs = <String>[];
+    void toServer(Uint8List raw) {
+      final p = RnsPacket.parse(raw);
+      if (p == null) return;
+      // Both copies are handed over before either handshake is done.
+      if (p.packetType == RnsPacketType.linkRequest) server.handlePacket(p);
+      Future(() => server.handlePacket(p));
+    }
+
+    void toClient(Uint8List raw) {
+      final p = RnsPacket.parse(raw);
+      if (p == null) return;
+      if (p.packetType == RnsPacketType.proof) {
+        proofs.add(raw.map((b) => b.toRadixString(16)).join());
+      }
+      Future(() => client.handlePacket(p));
+    }
+
+    server = RnsRequestServer(identity: station, destHash: dest, send: toClient);
+    server.register('/echo', (data, link) async => data);
+    client = RnsRequestClient(
+      peer: RnsIdentity.fromPublicKey(station.getPublicKey()),
+      appName: 'xprs',
+      aspects: const ['wapp'],
+      send: toServer,
+      nextHopForDest: (_) => null,
+      hasPathForDest: (_) => true,
+    );
+    expect(await client.open(), isTrue);
+    expect(await client.request('/echo', {'m': 'GET'}), {'m': 'GET'});
+    expect(server.openLinks, 1);
+    expect(proofs.toSet().length, 1, reason: 'both copies answered with one proof');
+  });
 }

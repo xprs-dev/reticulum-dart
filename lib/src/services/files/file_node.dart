@@ -1467,17 +1467,35 @@ class FileTransferNode {
     return (type: NpdType.result, body: tagged);
   }
 
+  /// Handshakes under way, by link id: a copy of the same LINKREQUEST that
+  /// arrives during the first one's crypto waits for it (RnsRequestServer
+  /// `_accepting` says why: a second link under the same id, other keys).
+  final Map<String, Future<void>> _dhtAccepting = {};
+
   Future<void> _acceptDhtLink(RnsPacket request, int arrivalHwMtu) async {
     // Dedup before the crypto — see the note in RelayNode._accept. The link-id
     // is a cheap hash; the handshake is two Curve25519 mults plus a signature.
     // A duplicate LINKREQUEST (same request, another interface) re-sends the
     // cached proof rather than signing a new one.
     final dupId = _hex(RnsLink.linkIdFromRequest(request));
+    final running = _dhtAccepting[dupId];
+    if (running != null) await running;
     final cached = _dhtServeProofs[dupId];
     if (cached != null) {
       send(cached);
       return;
     }
+    if (running != null) return;
+    final f = _acceptDhtLinkOnce(request, arrivalHwMtu);
+    _dhtAccepting[dupId] = f;
+    try {
+      await f;
+    } finally {
+      _dhtAccepting.remove(dupId);
+    }
+  }
+
+  Future<void> _acceptDhtLinkOnce(RnsPacket request, int arrivalHwMtu) async {
     try {
       final link =
           await RnsLink.responder(identity, request, arrivalHwMtu: arrivalHwMtu);
