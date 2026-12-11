@@ -36,6 +36,10 @@ Pieces worth reusing before writing new code. Keep this list current.
 - **`RnsGatewayClient`** (`rns_gateway_client.dart`): a leaf node behind one
   frame interface: learns paths from the gateway's answers, hands out request
   clients. The browser build and `server/tool/gateway_probe.dart` both use it.
+  `awaitPath(dest, within)` is its "the path arrived" event (woken by the
+  transport's `onPathChanged`, one-shot deadline); any client node that hands
+  `RnsLink.ensurePath` a `requestPath` must hand it an `awaitPathForDest`
+  too, or the link leaves before the answer with no next hop (2026-12-11).
 - **`RnsInterface.quiet`**: an interface that gets only what is addressed to
   it (its links, answers to its path requests).
 - **The browser build**: `web/rns_browser.dart`, compiled by
