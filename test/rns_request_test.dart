@@ -3,6 +3,7 @@
  * many requests over one link; small ones ride single packets, large ones a
  * Resource, in both directions.
  */
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
@@ -74,6 +75,45 @@ void main() {
       expect(server.openLinks, 1);
     });
   }
+
+  test('a lost answer ends after the silence limit, a large one still arrives',
+      () async {
+    final station = await RnsIdentity.generate();
+    final dest = RnsDestination.hash(station, 'xprs', ['wapp']);
+    late RnsRequestServer server;
+    late RnsRequestClient client;
+    server = RnsRequestServer(identity: station, destHash: dest, send: (raw) {
+      final p = RnsPacket.parse(raw);
+      if (p != null) Future(() => client.handlePacket(p));
+    });
+    final big = Uint8List.fromList(List.generate(60000, (i) => i * 3 & 0xff));
+    // The answer that is lost: the station never sends it.
+    server.register('/lost', (data, link) => Completer<Object?>().future);
+    server.register('/big', (data, link) async => big);
+    client = RnsRequestClient(
+      peer: RnsIdentity.fromPublicKey(station.getPublicKey()),
+      appName: 'xprs',
+      aspects: const ['wapp'],
+      send: (raw) {
+        final p = RnsPacket.parse(raw);
+        if (p != null) Future(() => server.handlePacket(p));
+      },
+      nextHopForDest: (_) => null,
+      hasPathForDest: (_) => true,
+    );
+    expect(await client.open(), isTrue);
+    const quiet = Duration(milliseconds: 300);
+    final t = Stopwatch()..start();
+    expect(
+        await client.request('/lost', null,
+            timeout: const Duration(seconds: 30), quiet: quiet),
+        isNull);
+    // Between one and two silences, not the 30 s ceiling.
+    expect(t.elapsedMilliseconds, lessThan(2000));
+    final got = await client.request('/big', null,
+        timeout: const Duration(seconds: 30), quiet: quiet);
+    expect(Uint8List.fromList(got as List<int>), big);
+  });
 
   test('a link request heard twice at once (the LAN and a hub) is one link '
       'whose frames still decrypt', () async {

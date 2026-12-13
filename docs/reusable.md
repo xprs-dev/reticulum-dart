@@ -29,7 +29,11 @@ Pieces worth reusing before writing new code. Keep this list current.
   sends any number of requests, matching responses by request id. Anything
   past one packet rides a Resource, both ways, one at a time per link. Use it
   for any "call a service on a station" over Reticulum instead of a new
-  framing (the relay node and the file node predate it).
+  framing (the relay node and the file node predate it). `request(...,
+  quiet:)` also gives up after that long with nothing arriving on the link
+  (a `StallWatch` fed by each packet), so a lost request or answer ends in
+  seconds while a large Resource keeps going up to `timeout`; the browser's
+  `api` uses 20 s under a 5 min ceiling.
 - **`RnsFrameInterface`** (`rns_frame_interface.dart`): one packet per frame
   over anything message-shaped (a WebSocket), no dart:io; `quiet: true` keeps
   the announce flood and everything sent "on all" off it.

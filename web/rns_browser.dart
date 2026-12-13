@@ -136,7 +136,12 @@ Future<JSObject> _api(String method, String path, String queryJson, JSAny? body,
   } catch (_) {}
   final r = await c.request(
       '/xprs/api', {'m': method, 'p': path, 'q': q, if (b != null) 'b': b, if (h.isNotEmpty) 'h': h},
-      timeout: const Duration(minutes: 5));
+      // A large file moves for minutes, packet after packet; a request or
+      // answer lost on the way is given up after 20 s of silence, so the
+      // page asks again (its shell re-reaches on status 0) instead of
+      // holding every call behind it for five minutes.
+      timeout: const Duration(minutes: 5),
+      quiet: const Duration(seconds: 20));
   if (r is! Map) {
     set('status', 0.toJS);
     return out;

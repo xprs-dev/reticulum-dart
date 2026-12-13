@@ -27,6 +27,7 @@ import 'rns_link.dart';
 import 'rns_packet.dart';
 import 'rns_resource.dart';
 import 'rns_resource_receiver.dart';
+import '../../util/stall_watch.dart';
 
 String _hex(Uint8List b) =>
     b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
@@ -338,6 +339,10 @@ class RnsRequestClient {
   final Map<String, Completer<Object?>> _pending = {};
   Timer? _keepalive;
 
+  /// The silence watches of the requests in flight ([request]'s `quiet`):
+  /// every packet that arrives on the link counts as progress for each.
+  final Set<StallWatch> _watches = {};
+
   bool get isOpen => _link?.status == RnsLinkStatus.active;
   Uint8List? get linkId => _link?.linkId;
 
@@ -385,8 +390,15 @@ class RnsRequestClient {
 
   /// Send a request for [path] with [data]; its response data, or null on a
   /// timeout or a closed link.
+  ///
+  /// [quiet]: also null once the link has carried nothing for that long
+  /// (noticed between one and two [quiet]s of silence) while the request
+  /// waits. A large answer moves as a resource, packet after packet, and
+  /// keeps the request alive up to [timeout]; a request or an answer lost
+  /// on the way ends after [quiet] instead of [timeout], so the caller can
+  /// ask again rather than wait minutes for nothing.
   Future<Object?> request(String path, Object? data,
-      {Duration timeout = const Duration(seconds: 60)}) async {
+      {Duration timeout = const Duration(seconds: 60), Duration? quiet}) async {
     if (!isOpen && !await open()) return null;
     final packed = msgpackEncode([
       DateTime.now().millisecondsSinceEpoch / 1000.0,
@@ -406,8 +418,20 @@ class RnsRequestClient {
     final t = Timer(timeout, () {
       if (!c.isCompleted) c.complete(null);
     });
+    StallWatch? w;
+    if (quiet != null) {
+      w = StallWatch(quiet, (_) {
+        log?.call('requests: $path: nothing on the link for ${quiet.inSeconds}s, given up');
+        if (!c.isCompleted) c.complete(null);
+      })..start();
+      _watches.add(w);
+    }
     final r = await c.future;
     t.cancel();
+    if (w != null) {
+      w.stop();
+      _watches.remove(w);
+    }
     _pending.remove(rid);
     if (alias != null) _pending.remove(alias);
     return r;
@@ -433,6 +457,9 @@ class RnsRequestClient {
     if (p.context == RnsContext.linkClose) {
       close(notify: false);
       return true;
+    }
+    for (final w in _watches) {
+      w.progress();
     }
     _pipe?.handle(p);
     return true;
