@@ -2,6 +2,8 @@
  * A station proving itself to a browser over a Reticulum link
  * (spec/API-HTTP.md, /xprs/prove): what the browser checks, in plain Dart so
  * it is tested on the VM and compiled into rns.js (web/rns_browser.dart).
+ * The wires come read: the page reads packets with its own codec
+ * (portal page/xprs_packet.js), and this checks keys and signatures only.
  */
 library;
 
@@ -11,67 +13,29 @@ import 'dart:typed_data';
 import 'nostr_crypto.dart';
 import 'xprs_crypto.dart';
 
-/// A wire read as XPRS.md 4 writes it, the core's codec (XprsPacket.parse)
-/// in small: the fields before `m:`, then the message, then `sig:` and
-/// `via:` read off the end, each only in its own shape. A packet from
-/// before that order (`sig:` and `via:` ahead of `m:`) reads too. The
-/// message once was the rest of the line here, and every proof failed
-/// once stations put `sig:` after it ("the session does not name this
-/// link", 2026-12-10).
-({List<String> head, String? m, String? sig, String? via}) _parts(String w) {
-  final mi = w.indexOf(' m:');
-  if (mi < 0) return (head: w.split(' '), m: null, sig: null, via: null);
-  var text = w.substring(mi + 3);
-  String? sig, via;
-  final v = _viaTail.firstMatch(text);
-  if (v != null) {
-    via = v.group(1);
-    text = text.substring(0, v.start);
-  }
-  final g = _sigTail.firstMatch(text);
-  if (g != null) {
-    sig = g.group(1);
-    text = text.substring(0, g.start);
-  }
-  return (head: w.substring(0, mi).split(' '), m: text, sig: sig, via: via);
-}
+/// One wire of a proof as the caller's codec read it (XPRS.md 4): its
+/// fields, `signed` (the wire without `sig:` and `via:`, XPRS.md 5 and 6.1)
+/// and `sig`. Nothing here reads a wire: the page reads it with its packet
+/// codec (xpParse, xpCanon), Dart with XprsPacket.
+Map<String, dynamic> _wire(Object? o) => o is Map<String, dynamic> ? o : const {};
 
-final RegExp _viaTail = RegExp(r' via:([A-Za-z0-9/-]+(?:,[A-Za-z0-9/-]+)*)$');
-final RegExp _sigTail = RegExp(r' sig:(\S{40,})$');
+String? _str(Map<String, dynamic> w, String k) => w[k] is String ? w[k] as String : null;
 
-/// A field of a wire, or null.
-String? _field(String w, String k) {
-  final p = _parts(w);
-  if (k == 'm') return p.m;
-  if (k == 'sig' && p.sig != null) return p.sig;
-  if (k == 'via' && p.via != null) return p.via;
-  for (final t in p.head) {
-    if (t.startsWith('$k:')) return t.substring(k.length + 1);
-  }
-  return null;
-}
-
-/// What a signature covers: the wire without `sig:` and `via:`, the
-/// message last (XPRS.md 5, 6.1; the core's xprsSignedText).
-String _signedText(String w) {
-  final p = _parts(w);
-  final kept = p.head.where((t) => !t.startsWith('sig:') && !t.startsWith('via:'));
-  return [...kept, if (p.m != null) 'm:${p.m}'].join(' ');
-}
-
-bool _sigOk(String w, Uint8List pub) {
-  final s = _field(w, 'sig');
-  if (s == null) return false;
+bool _sigOk(Map<String, dynamic> w, Uint8List pub) {
+  final s = _str(w, 'sig'), text = _str(w, 'signed');
+  if (s == null || text == null) return false;
   final sig = XprsCrypto.b85decode(s);
   if (sig == null || sig.length != 48) return false;
-  final digest = NostrCrypto.sha256Bytes(Uint8List.fromList(utf8.encode(_signedText(w))));
+  final digest = NostrCrypto.sha256Bytes(Uint8List.fromList(utf8.encode(text)));
   return XprsCrypto.verify(digest, sig, pub);
 }
 
-/// Check a station's /xprs/prove answer (JSON in, JSON out: `ok`, and `key`
-/// and `nick`, or `why`) for [call], [nonce] and this link
-/// (spec/API-HTTP.md): its callsign derives from `k:`, both wires are signed
-/// with that key, and the session names this link and the nonce.
+/// Check a station's /xprs/prove answer for [call], [nonce] and this link
+/// (spec/API-HTTP.md), given as its two wires already read (JSON in:
+/// `{link, identity: {f, k, nick, signed, sig}, session: {f, m, signed,
+/// sig}}`; JSON out: `ok`, and `key` and `nick`, or `why`): the callsign
+/// derives from `k:`, both wires are signed with that key, and the session
+/// names this link and the nonce.
 String xprsVerifyStationProof(String proofJson, String call, String nonce) {
   String no(String why) => jsonEncode({'ok': false, 'why': why});
   Map<String, dynamic> p;
@@ -81,10 +45,10 @@ String xprsVerifyStationProof(String proofJson, String call, String nonce) {
     return no('no proof');
   }
   final c = call.toUpperCase().split('-').first;
-  final id = '${p['identity'] ?? ''}', sess = '${p['session'] ?? ''}', link = '${p['link'] ?? ''}';
+  final id = _wire(p['identity']), sess = _wire(p['session']), link = '${p['link'] ?? ''}';
   if (id.isEmpty || sess.isEmpty || link.isEmpty) return no('the station sent no proof');
-  if ((_field(id, 'f') ?? '').toUpperCase().split('-').first != c) return no('the identity is not $c');
-  final npub = _field(id, 'k');
+  if ((_str(id, 'f') ?? '').toUpperCase().split('-').first != c) return no('the identity is not $c');
+  final npub = _str(id, 'k');
   if (npub == null) return no('the identity carries no key');
   String keyHex;
   try {
@@ -97,9 +61,9 @@ String xprsVerifyStationProof(String proofJson, String call, String nonce) {
   }
   final pub = Uint8List.fromList(List.generate(32, (i) => int.parse(keyHex.substring(2 * i, 2 * i + 2), radix: 16)));
   if (!_sigOk(id, pub)) return no('the identity is not signed by its key');
-  if ((_field(sess, 'f') ?? '').toUpperCase().split('-').first != c) return no('the session is not from $c');
-  if (_field(sess, 'm') != '$link.$nonce') return no('the session does not name this link');
+  if ((_str(sess, 'f') ?? '').toUpperCase().split('-').first != c) return no('the session is not from $c');
+  if (_str(sess, 'm') != '$link.$nonce') return no('the session does not name this link');
   if (!_sigOk(sess, pub)) return no('the session is not signed by $c');
-  return jsonEncode({'ok': true, 'key': keyHex, 'nick': _field(id, 'nick')});
+  return jsonEncode({'ok': true, 'key': keyHex, 'nick': _str(id, 'nick')});
 }
 

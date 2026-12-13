@@ -1,8 +1,9 @@
 // What a browser checks when a station proves itself over a link
 // (xprs.dev/in/, rns.js): the station's identity and a session naming this
-// link and the browser's nonce, both signed with the callsign's key. Wires
-// end `m:`, `sig:`, `via:` since 2026-12-08; the browser read `m:` as the
-// rest of the line and refused every proof after that.
+// link and the browser's nonce, both signed with the callsign's key. The
+// wires come already read by the page's packet codec (or the core's
+// XprsPacket): reading them in the order XPRS.md 4 writes is the codecs'
+// job, tested there.
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -23,47 +24,39 @@ void main() {
   String sig(String signed) => XprsCrypto.b85encode(XprsCrypto.sign(
       NostrCrypto.sha256Bytes(Uint8List.fromList(utf8.encode(signed))), d));
 
-  // Signed text: the fields without sig:/via:, the message last.
-  String newOrder(String head, String m, {String via = ''}) {
-    final s = sig('$head m:$m');
-    return '$head m:$m sig:$s${via.isEmpty ? '' : ' via:$via'}';
+  // One wire as a codec hands it over: its fields, the signed text and sig.
+  Map<String, String> wire(Map<String, String> fields, String m) {
+    final signed = '${fields.entries.map((e) => '${e.key}:${e.value}').join(' ')} m:$m';
+    return {...fields, 'm': m, 'signed': signed, 'sig': sig(signed)};
   }
 
-  String oldOrder(String head, String m) => '$head sig:${sig('$head m:$m')} m:$m';
+  String proof(Map<String, String> identity, Map<String, String> session) =>
+      jsonEncode({'identity': identity, 'session': session, 'link': link});
 
-  String proof(String identity, String session) => jsonEncode(
-      {'identity': identity, 'session': session, 'link': link});
+  final id = wire({'t': 'identity', 'f': call, 'ts': '2026-12-10_17:32:54', 'k': keys.npub, 'nick': 'n5'}, '-');
+  Map<String, String> session(String m) =>
+      wire({'t': 'session', 'f': call, 'ts': '2026-12-10_17:40:00'}, m);
 
-  final idHead = 't:identity f:$call ts:2026-12-10_17:32:54 k:${keys.npub}';
-  final sHead = 't:session f:$call ts:2026-12-10_17:40:00';
+  Map<String, dynamic> check(String p, [String? c]) =>
+      jsonDecode(xprsVerifyStationProof(p, c ?? call, nonce)) as Map<String, dynamic>;
 
-  Map<String, dynamic> check(String p) =>
-      jsonDecode(xprsVerifyStationProof(p, call, nonce)) as Map<String, dynamic>;
-
-  test('wires in the current order (m:, sig:, via:) prove the station', () {
-    final r = check(proof(newOrder(idHead, '-'),
-        newOrder(sHead, '$link.$nonce', via: 'X3N5K5')));
+  test('a signed identity and a session naming this link prove the station', () {
+    final r = check(proof(id, session('$link.$nonce')));
     expect(r['ok'], isTrue, reason: '${r['why']}');
     expect(r['key'], pubHex);
-  });
-
-  test('wires in the order before 2026-12-08 still do', () {
-    final r = check(proof(oldOrder(idHead, '-'), oldOrder(sHead, '$link.$nonce')));
-    expect(r['ok'], isTrue, reason: '${r['why']}');
-  });
-
-  test('a message that only mentions sig: is still the message', () {
-    final r = check(proof(newOrder(idHead, 'about sig:short'),
-        newOrder(sHead, '$link.$nonce')));
-    expect(r['ok'], isTrue, reason: '${r['why']}');
+    expect(r['nick'], 'n5');
   });
 
   test('another link, another nonce or a changed word is refused', () {
-    expect(check(proof(newOrder(idHead, '-'), newOrder(sHead, 'ffff.$nonce')))['why'],
-        'the session does not name this link');
-    final forged = newOrder(sHead, '$link.$nonce').replaceFirst('17:40:00', '17:41:00');
-    expect(check(proof(newOrder(idHead, '-'), forged))['why'],
-        'the session is not signed by $call');
+    expect(check(proof(id, session('ffff.$nonce')))['why'], 'the session does not name this link');
+    final forged = {...session('$link.$nonce')};
+    forged['signed'] = forged['signed']!.replaceFirst('17:40:00', '17:41:00');
+    expect(check(proof(id, forged))['why'], 'the session is not signed by $call');
     expect(check('{}')['ok'], isFalse);
+    expect(check('not json')['why'], 'no proof');
+  });
+
+  test('a callsign the key does not derive is refused', () {
+    expect(check(proof(id, session('$link.$nonce')), 'X3ZZZZ')['why'], 'the identity is not X3ZZZZ');
   });
 }
