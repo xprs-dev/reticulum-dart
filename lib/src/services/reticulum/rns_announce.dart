@@ -109,7 +109,7 @@ class RnsAnnounceBuilder {
     final nameHash = RnsDestination.nameHash(appName, aspects);
     final publicKey = identity.getPublicKey();
     final randomHash = _randomHash(nowSeconds);
-    if (stamp == null && (RnsStamps.stampAnnounces || forceStamp)) {
+    if (stamp == null && (forceStamp || RnsStamps.stamps(destHash))) {
       stamp = await RnsStamps.destinationStamp(destHash, publicKey, nameHash);
     }
     // A destination's stamp (Reticulum 1.6) closes its app_data, signed

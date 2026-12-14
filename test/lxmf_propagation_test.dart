@@ -115,6 +115,24 @@ void main() {
     expect(LxmfPropAnnounce.parse(msgpackDecode(b.appData))?.name, 'X3TEST');
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('only the destinations named in stampDestinations are stamped',
+      () async {
+    final id = await RnsIdentity.generate();
+    final lx = RnsDestination.hash(id, kLxmfApp, kLxmfDeliveryAspects);
+    final hex = lx.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    RnsStamps.stampDestinations.add(hex);
+    addTearDown(RnsStamps.stampDestinations.clear);
+    final named = await RnsAnnounceBuilder.build(
+        id, kLxmfApp, kLxmfDeliveryAspects,
+        appData: Uint8List.fromList('X1TEST'.codeUnits));
+    final other = await RnsAnnounceBuilder.build(id, 'xprs', ['chat'],
+        appData: Uint8List.fromList('X1TEST'.codeUnits));
+    expect((await validateAnnounce(named))!.stampValue, isNotNull);
+    expect((await validateAnnounce(named))!.appData, 'X1TEST'.codeUnits);
+    expect((await validateAnnounce(other))!.stampValue, isNull);
+    expect(other.data.length, lessThan(named.data.length));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   group('node logic', () {
     test('upload keeps stamped entries, refuses bad stamps and copies',
         () async {

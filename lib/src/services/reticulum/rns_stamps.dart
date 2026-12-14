@@ -198,6 +198,18 @@ class RnsStamps {
   /// the app_data.
   static bool stampAnnounces = false;
 
+  /// Destinations of this node whose announces are stamped while
+  /// [stampAnnounces] is off: chosen by the host for one purpose (a bridge
+  /// to Sideband or NomadNet users needs its LXMF address known to Python
+  /// RNS 1.6.2, which drops unstamped announces). An older XPRS node reads
+  /// the stamp as part of the app_data, so nothing is in here by default.
+  /// Keyed by destination hash (hex).
+  static final Set<String> stampDestinations = {};
+
+  /// Whether [destHash]'s announce is to be stamped.
+  static bool stamps(List<int> destHash) =>
+      stampAnnounces || stampDestinations.contains(_key(destHash));
+
   /// Where a host keeps destination stamps across restarts (found once per
   /// destination; about a second on a desktop). Keyed by destination hash.
   static Uint8List? Function(String destHex)? loadStamp;
