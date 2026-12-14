@@ -33,6 +33,7 @@ import 'dart:typed_data';
 
 import '../rns_crypto.dart';
 import '../rns_identity.dart';
+import '../rns_request.dart';
 import 'lxmf.dart';
 import 'lxmf_msgpack.dart';
 import 'lxmf_stamp.dart';
@@ -447,4 +448,42 @@ class LxmfPropAnnounce {
       text(meta[LxmfPropMeta.implName]),
     );
   }
+}
+
+
+/// Fetch the messages a propagation node holds for [me] over [client] (a
+/// request client to the node's `lxmf.propagation` destination), as an LXMF
+/// client does: identify, list, fetch up to [max], then tell the node which
+/// we have so it drops them. Each message as the node keeps it (destination
+/// hash + body encrypted to us), for `LxmfRouter.deliverPropagated`. Empty
+/// on any refusal (an error code instead of a list) or silence.
+Future<List<Uint8List>> lxmfFetchFromNode(RnsRequestClient client, RnsIdentity me,
+    {int max = 64, Duration timeout = const Duration(seconds: 60)}) async {
+  if (!await client.identify(me)) return const [];
+  var listed = await client.request('/get', [null, null], timeout: timeout);
+  if (listed == LxmfPropError.noIdentity) {
+    // The identify and the request left together; a node that checks the
+    // signature before reading on (XPRS 1.17 does) answered the request
+    // first. Once more, after it has.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    listed = await client.request('/get', [null, null], timeout: timeout);
+  }
+  if (listed is! List || listed.isEmpty) return const [];
+  final wants = <Uint8List>[
+    for (final t in listed.take(max))
+      if (t is List<int>) Uint8List.fromList(t),
+  ];
+  final got = await client.request('/get', [wants, <Object>[]], timeout: timeout);
+  if (got is! List) return const [];
+  final out = <Uint8List>[
+    for (final m in got)
+      if (m is List<int> && m.length > 16) Uint8List.fromList(m),
+  ];
+  // What we hold, by transient id (the hash of the message as kept), so the
+  // node purges exactly those.
+  final haves = [for (final m in out) RnsCrypto.fullHash(m)];
+  if (haves.isNotEmpty) {
+    await client.request('/get', [null, haves], timeout: timeout);
+  }
+  return out;
 }

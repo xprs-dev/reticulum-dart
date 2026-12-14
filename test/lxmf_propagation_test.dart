@@ -372,4 +372,44 @@ void main() {
         RnsPacket.parse((await router2Link.identifyPacket(eve)).pack())!);
     expect(await request(router2Link, [null, null]), isEmpty);
   });
+
+  test('lxmfFetchFromNode: identify, list, fetch, purge against a router node',
+      () async {
+    final nodeId = await RnsIdentity.generate();
+    late RnsRequestClient client;
+    final router = LxmfRouter(
+        identity: nodeId,
+        send: (raw) {
+          final p = RnsPacket.parse(raw);
+          if (p != null) Future(() => client.handlePacket(p));
+        });
+    final node = router.propagationNode = LxmfPropagationNode(
+        identity: nodeId, store: LxmfMemoryPropagationStore(), stampCost: 8);
+    final alice = await RnsIdentity.generate();
+    final bob = await RnsIdentity.generate();
+    final to = RnsDestination.hash(bob, kLxmfApp, kLxmfDeliveryAspects);
+    final m = await LxmfMessage.create(
+        destinationHash: to, source: alice, content: 'fetched later');
+    await node.ingest([1.0, [await lxmfPropagationEntry(m, bob, 8)]]);
+    client = RnsRequestClient(
+      peer: RnsIdentity.fromPublicKey(nodeId.getPublicKey()),
+      appName: kLxmfApp,
+      aspects: kLxmfPropagationAspects,
+      send: (raw) {
+        final p = RnsPacket.parse(raw);
+        if (p != null) Future(() => router.handlePacket(p));
+      },
+      nextHopForDest: (_) => null,
+      hasPathForDest: (_) => true,
+    );
+    final got = await lxmfFetchFromNode(client, bob,
+        timeout: const Duration(seconds: 10));
+    expect(got, hasLength(1));
+    final plain = await bob.decrypt(Uint8List.sublistView(got.single, 16));
+    expect(LxmfMessage.unpack(Uint8List.fromList([...to, ...plain]))!.hash, m.hash);
+    // Purged: the node holds nothing more for Bob.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await node.store.heldFor(to), isEmpty);
+    client.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

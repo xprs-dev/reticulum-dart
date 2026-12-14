@@ -106,6 +106,11 @@ class LxmfRouter {
   bool Function(Uint8List destHash)? pathIsLocal;
   final RnsIdentity? Function(Uint8List destHash)? identityForDest;
   void Function(LxmfMessage message)? onMessage;
+
+  /// A message whose sender's key we do not have (no announce, no answer to
+  /// a path request): the owner keeps it, verifies it once the key turns up
+  /// and hands it to [onMessage]. Null drops it.
+  void Function(LxmfMessage message)? onUnverified;
   final void Function(String msg)? log;
   /// Pull a path to [destHash] (RNS path request). Used to resolve the source
   /// identity of an inbound message when we never heard the sender's announce.
@@ -254,6 +259,7 @@ class LxmfRouter {
     this.nextHopFor,
     this.identityForDest,
     this.onMessage,
+    this.onUnverified,
     this.log,
     this.requestPath,
     this.awaitPathForDest,
@@ -569,6 +575,14 @@ class LxmfRouter {
         onMessage?.call(m);
         return;
       }
+      final hold = onUnverified;
+      if (hold != null) {
+        // A message fetched from a node usually comes from somebody who is
+        // offline now: kept by the owner until their key is heard.
+        log?.call('lxmf: message from unknown source — held until its key is heard');
+        hold(m);
+        return;
+      }
       log?.call('lxmf: message from unknown source (no announce) — dropped');
       return;
     }
@@ -799,11 +813,16 @@ class LxmfRouter {
     if (p.packetType != RnsPacketType.data) return false;
     switch (p.context) {
       case RnsContext.linkIdentify:
-        if (await e.link.handleIdentify(p)) {
+        // A request sent right behind it is answered after it, as Reticulum
+        // does: the check below awaits a signature verification.
+        final check = e.link.handleIdentify(p);
+        e.identifying = check;
+        if (await check) {
           log?.call('lxmf: propagation client identified');
         }
         return true;
       case RnsContext.request:
+        await e.identifying;
         final Uint8List packed;
         try {
           packed = e.link.decrypt(p);
@@ -1072,6 +1091,7 @@ class _PropIn extends _Inbound {
   RnsResourceReceiver? rx; // an upload, or a request too big for a packet
   String? servedFor; // recipient hex whose mailbox we're serving
   Uint8List? proof; // cached LRPROOF bytes, replayed on a repeated request
+  Future<bool>? identifying; // a link identify being checked
   _PropIn(this.link);
 }
 

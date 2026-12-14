@@ -388,6 +388,15 @@ class RnsRequestClient {
     return ok;
   }
 
+  /// Tell the server who we are (Reticulum's link identify): opens the link
+  /// first. A request handler that serves per identity (LXMF's `/get`)
+  /// answers only after this. False when the link did not come up.
+  Future<bool> identify(RnsIdentity me) async {
+    if (!isOpen && !await open()) return false;
+    send((await _link!.identifyPacket(me)).pack());
+    return true;
+  }
+
   /// Send a request for [path] with [data]; its response data, or null on a
   /// timeout or a closed link.
   ///
