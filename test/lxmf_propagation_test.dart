@@ -133,6 +133,25 @@ void main() {
     expect(other.data.length, lessThan(named.data.length));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a message stamp for the recipient\'s cost, outside hash and signature',
+      () async {
+    final alice = await RnsIdentity.generate();
+    final bob = await RnsIdentity.generate();
+    final to = RnsDestination.hash(bob, kLxmfApp, kLxmfDeliveryAspects);
+    final m = await LxmfMessage.create(
+        destinationHash: to, source: alice, content: 'hi', stampCost: 8,
+        timestamp: 1000);
+    final plain = await LxmfMessage.create(
+        destinationHash: to, source: alice, content: 'hi', timestamp: 1000);
+    expect(m.hash, plain.hash, reason: 'the stamp is not hashed');
+    expect(m.stamp, hasLength(kLxmfStampSize));
+    expect(lxmfStampValid(m.hash, m.stamp!, 8), isTrue);
+    final back = LxmfMessage.unpack(m.packed)!;
+    expect(back.stamp, m.stamp);
+    expect(back.hash, m.hash);
+    expect(await back.verify(alice), isTrue);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   group('node logic', () {
     test('upload keeps stamped entries, refuses bad stamps and copies',
         () async {

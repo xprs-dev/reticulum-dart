@@ -20,8 +20,10 @@ import 'dart:typed_data';
 
 import '../rns_crypto.dart';
 import '../rns_identity.dart';
+import '../rns_stamps.dart';
 import 'lxmf.dart';
 import 'lxmf_msgpack.dart';
+import 'lxmf_stamp.dart' show kLxmfStampSize;
 
 const int _destLen = 16; // RNS.Identity.TRUNCATED_HASHLENGTH/8
 const int _sigLen = 64; // RNS.Identity.SIGLENGTH/8
@@ -71,6 +73,10 @@ class LxmfMessage {
     /// Dart. A receiver delivers such a message only under its own
     /// self-authenticating rule (LxmfRouter.acceptUnverified).
     bool sign = true,
+    /// The stamp cost the recipient's announce asks for (LXMF: its delivery
+    /// announce's [name, cost]); null or 0 sends no stamp. Found on its own
+    /// isolate (RnsStamps.generate), over the message id, as LXMF does.
+    int? stampCost,
   }) async {
     final ts = timestamp ?? DateTime.now().millisecondsSinceEpoch / 1000.0;
     final titleB = Uint8List.fromList(utf8.encode(title));
@@ -95,11 +101,17 @@ class LxmfMessage {
     final sig =
         sign ? await source.sign(signedPart.toBytes()) : Uint8List(64);
 
+    // The stamp is not covered by the hash or the signature: it follows them
+    // as the payload's fifth element.
+    final stamp = stampCost != null && stampCost > 0
+        ? await RnsStamps.generate(hash, stampCost.toDouble(),
+            size: kLxmfStampSize)
+        : null;
     final packed = BytesBuilder()
       ..add(destinationHash)
       ..add(sourceHash)
       ..add(sig)
-      ..add(packedPayload);
+      ..add(stamp == null ? packedPayload : msgpackEncode([...payload, stamp]));
 
     return LxmfMessage._(
       destinationHash: Uint8List.fromList(destinationHash),
@@ -111,6 +123,7 @@ class LxmfMessage {
       signature: Uint8List.fromList(sig),
       hash: Uint8List.fromList(hash),
       packed: packed.toBytes(),
+      stamp: stamp,
     );
   }
 
