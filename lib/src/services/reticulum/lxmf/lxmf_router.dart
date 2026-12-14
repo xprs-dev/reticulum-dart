@@ -17,6 +17,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../rns_crypto.dart';
+import '../rns_stamps.dart';
 import '../rns_identity.dart';
 import '../rns_link.dart';
 import '../rns_packet.dart';
@@ -25,6 +26,7 @@ import '../rns_resource_receiver.dart';
 import 'lxmf.dart';
 import 'lxmf_message.dart';
 import 'lxmf_msgpack.dart';
+import 'lxmf_stamp.dart' show kLxmfStampSize;
 import 'lxmf_propagation.dart';
 
 // Max LXMF packed bytes we send as a single link packet (else use a Resource).
@@ -594,6 +596,42 @@ class LxmfRouter {
     }
   }
 
+  /// Leave [message] with the propagation node [node] for a recipient who is
+  /// away (LXMF's PROPAGATED method): the destination, the message encrypted
+  /// to the recipient, a stamp at the node's [cost], uploaded over a link to
+  /// the node's `lxmf.propagation` destination. True once the upload left
+  /// (a packet) or was proven (a resource). The node holds it for the
+  /// recipient's `/get`; nothing tells us when they fetch it.
+  Future<bool> propagate(LxmfMessage message, RnsIdentity node, int cost,
+      {Uint8List? hop, Duration timeout = const Duration(seconds: 30)}) async {
+    final rid = identityForDest?.call(message.destinationHash);
+    if (rid == null) return false;
+    final entry = await lxmfPropagationEntry(message, rid, cost);
+    final payload = msgpackEncode([
+      DateTime.now().millisecondsSinceEpoch / 1000.0,
+      [entry],
+    ]);
+    final link = await RnsLink.initiator(node, kLxmfApp, kLxmfPropagationAspects);
+    link.nextHop = hop;
+    final req = link.buildRequest();
+    final e = _LxOut(link, payload, Completer<bool>());
+    final id = _hex(link.linkId!);
+    _out[id] = e;
+    send(req.pack());
+    final ok = await e.done.future.timeout(timeout, onTimeout: () => false);
+    _out.remove(id);
+    propagated += ok ? 1 : 0;
+    log?.call('lxmf: ${ok ? 'left' : 'could not leave'} a message for '
+        '${_hex(message.destinationHash).substring(0, 8)} with node '
+        '${_hex(node.hash).substring(0, 8)} (${entry.length}B'
+        '${ok ? '' : e.sent ? ', link up, not taken' : ', no answer to the link request'}'
+        '${hop == null ? ', no path' : ''})');
+    return ok;
+  }
+
+  /// Messages left with a propagation node ([propagate]).
+  int propagated = 0;
+
   // ── Outbound (initiator) ───────────────────────────────────────────────────
   Future<void> _onOut(_LxOut e, RnsPacket p) async {
     if (!e.sent) {
@@ -1073,4 +1111,21 @@ Uint8List lxmfOpportunisticToPacked(Uint8List plain, Uint8List dest) {
     return plain;
   }
   return Uint8List.fromList([...dest, ...plain]);
+}
+
+/// A message as a propagation node keeps it: the destination, the rest of
+/// the packed message encrypted to the [recipient], and a stamp of [cost]
+/// over the transient id (the hash of the first two), found on its own
+/// isolate. LXMessage.pack for PROPAGATED, with get_propagation_stamp.
+Future<Uint8List> lxmfPropagationEntry(
+    LxmfMessage message, RnsIdentity recipient, int cost) async {
+  final d = message.destinationHash.length;
+  final enc = await recipient
+      .encrypt(Uint8List.sublistView(message.packed, d));
+  final data = Uint8List.fromList([...message.destinationHash, ...enc]);
+  final tid = RnsCrypto.fullHash(data);
+  final stamp = cost > 0
+      ? await RnsStamps.generate(tid, cost.toDouble(), size: kLxmfStampSize)
+      : null;
+  return Uint8List.fromList([...data, ...(stamp ?? Uint8List(kLxmfStampSize))]);
 }

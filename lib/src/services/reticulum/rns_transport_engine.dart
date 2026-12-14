@@ -26,6 +26,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'rns_stamps.dart';
 import 'rns_announce.dart';
 import 'rns_identity.dart';
 import 'rns_packet.dart';
@@ -126,6 +127,8 @@ class RnsTransportClient implements RnsInterfaceRegistry {
           ratchet: msg[5] as Uint8List?,
           identity: RnsIdentity.fromPublicKey(publicKey),
         );
+        final linkCost = msg.length > 8 ? msg[8] : null;
+        if (linkCost is double) RnsStamps.noteLinkCost(ann.destHash, linkCost);
         try {
           cb(ann, msg[6] as int, msg[7] as String);
         } catch (_) {}
@@ -570,6 +573,11 @@ Future<void> _engineBody(SendPort toMain) async {
               ann.ratchet,
               p.hops,
               via,
+              // The link cost its stamp announced (Reticulum 1.6): remembered
+              // here, where announces are validated, and needed on the main
+              // isolate, where links are opened. A link request below it is
+              // dropped unanswered by a Python 1.6.2 node.
+              RnsStamps.linkCostOf(ann.destHash),
             ]);
             final e = transport.pathFor(ann.destHash);
             if (e != null) {

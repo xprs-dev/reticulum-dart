@@ -161,6 +161,30 @@ void main() {
     expect(lxmfOpportunisticToPacked(rest, dest), whole);
   });
 
+  test('a message left with a node: kept, listed, served, and the recipient opens it',
+      () async {
+    final alice = await RnsIdentity.generate();
+    final bob = await RnsIdentity.generate();
+    final nodeId = await RnsIdentity.generate();
+    final to = RnsDestination.hash(bob, kLxmfApp, kLxmfDeliveryAspects);
+    final m = await LxmfMessage.create(
+        destinationHash: to, source: alice, content: 'while you were away');
+    final node = LxmfPropagationNode(
+        identity: nodeId, store: LxmfMemoryPropagationStore(), stampCost: 8);
+    final entry = await lxmfPropagationEntry(m, bob, 8);
+    final r = await node.ingest(msgpackDecode(msgpackEncode([1.0, [entry]])));
+    expect(r!.accepted, 1);
+    final ids = await node.answerGet([null, null], bob) as List;
+    expect(ids, hasLength(1));
+    final got = await node.answerGet([ids, <Object>[]], bob) as List;
+    final data = got.single as Uint8List;
+    // The recipient: the destination, then its own key opens the rest.
+    final plain = await bob.decrypt(Uint8List.sublistView(data, 16));
+    final back = LxmfMessage.unpack(Uint8List.fromList([...to, ...plain]))!;
+    expect(back.hash, m.hash);
+    expect(back.contentString, 'while you were away');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   group('node logic', () {
     test('upload keeps stamped entries, refuses bad stamps and copies',
         () async {
