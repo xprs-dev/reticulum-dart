@@ -271,6 +271,10 @@ class LxmfRouter {
         // line per packet is a log ring that only logs itself.
         singlePacketsOpened++;
         await _deliver(plain);
+        // The implicit proof Reticulum sends for a packet to a SINGLE
+        // destination: our signature over the packet's hash, addressed to
+        // the hash itself, so an opportunistic LXMF sender sees DELIVERED.
+        send((await lxmfSinglePacketProof(identity, p)).pack());
         return true;
       } catch (e) {
         // Not a message for us after all, a corrupted advert, or a sender using
@@ -481,6 +485,9 @@ class LxmfRouter {
     switch (p.context) {
       case RnsContext.none:
         _deliver(e.link.decrypt(p)); // a single-packet message
+        // Prove it, as Reticulum does: the sender's message turns DELIVERED
+        // on this proof (Sideband, NomadNet wait for it and retry without).
+        send((await e.link.provePacket(p)).pack());
         break;
       case RnsContext.resourceAdv:
       case RnsContext.resourceHmu:
@@ -1026,4 +1033,21 @@ class _PropOut {
   int count = 0;
   RnsResourceReceiver? rx; // receiving the held-message batch
   _PropOut(this.link, this.done);
+}
+
+/// Reticulum's implicit proof of [p], a packet to [me]'s SINGLE destination:
+/// [me]'s signature over the packet's full hash, addressed to the first 16
+/// bytes of that hash. The sender's receipt matches it by that address.
+Future<RnsPacket> lxmfSinglePacketProof(RnsIdentity me, RnsPacket p) async {
+  final h = p.packetHash();
+  final sig = await me.sign(h);
+  return RnsPacket(
+    destHash: Uint8List.sublistView(h, 0, 16),
+    data: sig,
+    headerType: RnsHeaderType.header1,
+    transportType: RnsTransportType.broadcast,
+    destType: RnsDestType.single,
+    packetType: RnsPacketType.proof,
+    context: RnsContext.none,
+  );
 }
