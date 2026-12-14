@@ -49,6 +49,18 @@ void main() {
       expect(lxmfStampValid(_bytes(32, 3), s, 14), isFalse);
     });
 
+    test('a stamp made by RNS 1.x (Stamps.generate_stamp) is valid here', () {
+      // Made by the upstream reference: material bytes 0..31, cost 12.
+      final mat = Uint8List.fromList(List.generate(32, (i) => i));
+      final h = '31e54fb3492b0070fddf730324a4938e6007a1ee360498efc8c6c50cc3de8840';
+      final st = Uint8List.fromList([
+        for (var i = 0; i < h.length; i += 2)
+          int.parse(h.substring(i, i + 2), radix: 16),
+      ]);
+      expect(lxmfStampValid(mat, st, 12), isTrue);
+      expect(lxmfStampValue(mat, st), 14);
+    });
+
     test('cost 0 takes anything, a wrong size takes nothing', () {
       expect(lxmfStampValid(_bytes(32, 4), _bytes(32, 5), 0), isTrue);
       expect(lxmfStampValid(_bytes(32, 4), _bytes(31, 5), 0), isFalse);
