@@ -152,6 +152,15 @@ void main() {
     expect(await back.verify(alice), isTrue);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a single packet in either form: LXMF\'s (no destination) and the old one',
+      () {
+    final dest = Uint8List.fromList(List.generate(16, (i) => i + 1));
+    final rest = Uint8List.fromList(List.generate(100, (i) => 200 - i));
+    final whole = Uint8List.fromList([...dest, ...rest]);
+    expect(lxmfOpportunisticToPacked(whole, dest), whole);
+    expect(lxmfOpportunisticToPacked(rest, dest), whole);
+  });
+
   group('node logic', () {
     test('upload keeps stamped entries, refuses bad stamps and copies',
         () async {

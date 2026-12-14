@@ -242,6 +242,10 @@ class LxmfRouter {
         '(${box.length} held)');
   }
 
+  /// True for a recipient that reads LXMF's own single-packet form (no
+  /// destination in front): any LXMF client but an older XPRS install.
+  bool Function(Uint8List destHash)? standardSinglePacket;
+
   LxmfRouter({
     required this.identity,
     required this.send,
@@ -270,7 +274,7 @@ class LxmfRouter {
         // Counted, not logged: a file arrives as hundreds of these, and a
         // line per packet is a log ring that only logs itself.
         singlePacketsOpened++;
-        await _deliver(plain);
+        await _deliver(lxmfOpportunisticToPacked(plain, deliveryDestHash));
         // The implicit proof Reticulum sends for a packet to a SINGLE
         // destination: our signature over the packet's hash, addressed to
         // the hash itself, so an opportunistic LXMF sender sees DELIVERED.
@@ -402,7 +406,14 @@ class LxmfRouter {
     final oneFrame = mtuForDest?.call(message.destinationHash) ?? _oppMax;
     if (local && sendDataTo != null && message.packed.length <= oneFrame) {
       try {
-        final ct = await rid.encrypt(message.packed);
+        // LXMF leaves the destination out of a single packet (the packet
+        // names it); XPRS installs before 1.18 read it whole, so only a
+        // recipient [standardSinglePacket] names gets the standard form.
+        final standard =
+            standardSinglePacket?.call(message.destinationHash) ?? false;
+        final ct = await rid.encrypt(standard
+            ? Uint8List.sublistView(message.packed, message.destinationHash.length)
+            : message.packed);
         sendDataTo!.call(message.destinationHash, ct);
         log?.call('lxmf: ${message.packed.length}B sent as one packet '
             '(local path — no link, unacknowledged)');
@@ -1050,4 +1061,16 @@ Future<RnsPacket> lxmfSinglePacketProof(RnsIdentity me, RnsPacket p) async {
     packetType: RnsPacketType.proof,
     context: RnsContext.none,
   );
+}
+
+/// The packed message in a single packet's plaintext: LXMF's form leaves the
+/// destination out (the packet names it), older XPRS installs put it in.
+/// Both are read; a standard one begins with the source, never with us.
+Uint8List lxmfOpportunisticToPacked(Uint8List plain, Uint8List dest) {
+  if (plain.length >= dest.length &&
+      RnsCrypto.constantTimeEquals(
+          Uint8List.sublistView(plain, 0, dest.length), dest)) {
+    return plain;
+  }
+  return Uint8List.fromList([...dest, ...plain]);
 }
