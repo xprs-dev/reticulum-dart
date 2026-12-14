@@ -78,6 +78,9 @@ class RnsContext {
   static const int response = 0x0A;
   static const int pathResponse = 0x0B;
   static const int keepalive = 0xFA;
+  // The initiator says who it is on an open link (RNS Link.identify): its
+  // public key and a signature over link id + that key, encrypted.
+  static const int linkIdentify = 0xFB;
   static const int linkClose = 0xFC;
   static const int lrrtt = 0xFE;
   static const int lrproof = 0xFF;

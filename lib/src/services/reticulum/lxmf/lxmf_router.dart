@@ -25,6 +25,7 @@ import '../rns_resource_receiver.dart';
 import 'lxmf.dart';
 import 'lxmf_message.dart';
 import 'lxmf_msgpack.dart';
+import 'lxmf_propagation.dart';
 
 // Max LXMF packed bytes we send as a single link packet (else use a Resource).
 // One link DATA packet's plaintext budget is ~400B after header + token overhead.
@@ -149,6 +150,12 @@ class LxmfRouter {
   /// Connectionless single packets to our delivery destination that opened —
   /// the packet-lane file chunks arrive this way.
   int singlePacketsOpened = 0;
+
+  /// The standard LXMF propagation node (app/docs/lxmf.md section 3), set
+  /// by the owner on a node that keeps other people's mail (an archiver).
+  /// Null: links to our propagation destination answer only the XPRS pull
+  /// below, as before.
+  LxmfPropagationNode? propagationNode;
 
   late final Uint8List deliveryDestHash =
       RnsDestination.hash(identity, kLxmfApp, kLxmfDeliveryAspects);
@@ -651,6 +658,8 @@ class LxmfRouter {
       e.link.handleRtt(p);
       return;
     }
+    final node = propagationNode;
+    if (node != null && await _onStandardProp(node, e, p)) return;
     if (p.context == _ctxSyncReq) {
       // data = the requester's delivery-dest hash. Serve each held message as its
       // OWN single link packet (robust over a flaky/asymmetric link: each is an
@@ -702,6 +711,148 @@ class LxmfRouter {
       if (e.servedFor != null) { _mailbox.remove(e.servedFor); _mailboxKeys.remove(e.servedFor); } // delivered → drop
       return;
     }
+  }
+
+  /// A message fetched or uploaded through a propagation node and addressed
+  /// to us, as stored there: our delivery destination hash, then the rest
+  /// encrypted to our identity. Opened and delivered like any other.
+  Future<void> deliverPropagated(Uint8List lxmfData) async {
+    if (lxmfData.length <= 16) return;
+    try {
+      final plain = await identity.decrypt(Uint8List.sublistView(lxmfData, 16));
+      await _deliver(Uint8List.fromList([...lxmfData.sublist(0, 16), ...plain]));
+    } catch (e) {
+      log?.call('lxmf: propagated message did not open ($e)');
+    }
+  }
+
+  /// The app data our propagation announce carries: the node's, when this
+  /// router runs one, else none (an XPRS-only mailbox LXMF clients ignore).
+  Uint8List? propagationAnnounceData() => propagationNode?.appData();
+
+  // ── The standard propagation node on the same links ─────────────────────
+  static final Uint8List _getPathHash =
+      RnsCrypto.truncatedHash(kLxmfGetPath.codeUnits);
+
+  /// What LXMF clients send on a link to our propagation destination: who
+  /// they are, an upload (a packet or a Resource), and `/get` requests.
+  /// True when the packet was one of those; the XPRS pull (contexts
+  /// 0x10-0x13) is left to the code after it.
+  Future<bool> _onStandardProp(
+      LxmfPropagationNode node, _PropIn e, RnsPacket p) async {
+    if (p.packetType != RnsPacketType.data) return false;
+    switch (p.context) {
+      case RnsContext.linkIdentify:
+        if (await e.link.handleIdentify(p)) {
+          log?.call('lxmf: propagation client identified');
+        }
+        return true;
+      case RnsContext.request:
+        final Uint8List packed;
+        try {
+          packed = e.link.decrypt(p);
+        } catch (_) {
+          return true;
+        }
+        await _answerPropRequest(node, e, packed,
+            Uint8List.sublistView(p.packetHash(), 0, 16));
+        return true;
+      case RnsContext.none:
+        final Uint8List plain;
+        try {
+          plain = e.link.decrypt(p);
+        } catch (_) {
+          return true;
+        }
+        Object? decoded;
+        try {
+          decoded = msgpackDecode(plain);
+        } catch (_) {
+          return true;
+        }
+        final r = await node.ingest(decoded);
+        if (r == null) return true;
+        if (r.allStamped) {
+          send((await e.link.provePacket(p)).pack());
+        } else {
+          send(e.link
+              .encrypt(msgpackEncode([LxmfPropError.invalidStamp]))
+              .pack());
+        }
+        log?.call('lxmf: propagation upload: ${r.accepted} kept, '
+            '${r.duplicate} held already, ${r.badStamp} bad stamp, '
+            '${r.tooBig} too big, ${r.forUs} for us');
+        return true;
+      case RnsContext.resourceAdv:
+      case RnsContext.resource:
+      case RnsContext.resourceHmu:
+        final rx = e.rx ??= RnsResourceReceiver(e.link);
+        for (final out in rx.handle(p)) {
+          send(out.pack());
+        }
+        if (rx.totalBytes > node.syncLimitKb * 1000) {
+          e.rx = null;
+          node.tooBig++;
+          return true;
+        }
+        if (rx.complete) {
+          e.rx = null;
+          final body = rx.payload;
+          if (body == null) return true;
+          if (rx.isRequest) {
+            await _answerPropRequest(
+                node, e, body, RnsCrypto.truncatedHash(body));
+            return true;
+          }
+          Object? decoded;
+          try {
+            decoded = msgpackDecode(body);
+          } catch (_) {
+            return true;
+          }
+          final r = await node.ingest(decoded);
+          if (r != null) {
+            log?.call('lxmf: propagation upload (resource): ${r.accepted} '
+                'kept, ${r.duplicate} held already, ${r.badStamp} bad stamp');
+          }
+        } else if (rx.error != null) {
+          e.rx = null;
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// Answer one request on a propagation link: `/get` only for now (`/offer`
+  /// comes with peering). [requestId] is Reticulum's: the request packet's
+  /// truncated hash, or a Resource payload's.
+  Future<void> _answerPropRequest(LxmfPropagationNode node, _PropIn e,
+      Uint8List packed, Uint8List requestId) async {
+    Object? req;
+    try {
+      req = msgpackDecode(packed);
+    } catch (_) {
+      return;
+    }
+    if (req is! List || req.length < 3 || req[1] is! List<int>) return;
+    final path = Uint8List.fromList(req[1] as List<int>);
+    if (!RnsCrypto.constantTimeEquals(path, _getPathHash)) return;
+    final answer = await node.answerGet(req[2], e.link.remoteIdentity);
+    final resp = msgpackEncode([requestId, answer]);
+    if (resp.length <= 380) {
+      send(e.link.encrypt(resp, context: RnsContext.response).pack());
+      return;
+    }
+    if (e.sender != null && !e.sender!.complete) {
+      log?.call('lxmf: /get answer waits on a resource already going');
+      return;
+    }
+    final s = RnsResourceSender(e.link, resp,
+        requestId: requestId, isResponse: true)
+      ..prepare();
+    e.sender = s;
+    send(s.advertisementPacket().pack());
   }
 
   // ── Propagation initiator (pull our messages from a peer mailbox) ─────────
@@ -861,7 +1012,8 @@ class LxmfRouter {
 
 class _PropIn extends _Inbound {
   final RnsLink link;
-  RnsResourceSender? sender; // serving a held-message batch as a resource
+  RnsResourceSender? sender; // a held-message batch, or a large /get answer
+  RnsResourceReceiver? rx; // an upload, or a request too big for a packet
   String? servedFor; // recipient hex whose mailbox we're serving
   Uint8List? proof; // cached LRPROOF bytes, replayed on a repeated request
   _PropIn(this.link);

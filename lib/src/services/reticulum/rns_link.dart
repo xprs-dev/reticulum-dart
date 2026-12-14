@@ -95,6 +95,11 @@ class RnsLink {
   RnsIdentity? _localIdentity;
   bool get isResponder => _localIdentity != null;
 
+  /// Who the initiator said it is (LINKIDENTIFY), on a link we answered;
+  /// null until it identifies. Set once: a second identify is ignored, as
+  /// in RNS.
+  RnsIdentity? remoteIdentity;
+
   RnsLink._(this.destinationIdentity, this.destHash);
 
   /// Create a RESPONDER link from an inbound LINKREQUEST addressed to one of our
@@ -465,6 +470,54 @@ class RnsLink {
       destType: RnsDestType.link,
       packetType: RnsPacketType.data,
       context: context,
+    );
+  }
+
+  /// Responder: take a LINKIDENTIFY packet. Its plaintext is the
+  /// initiator's public key (64) and an Ed25519 signature (64) over
+  /// link id + that key. True when it verified and [remoteIdentity] is set.
+  Future<bool> handleIdentify(RnsPacket p) async {
+    if (!isResponder || remoteIdentity != null) return false;
+    final Uint8List plain;
+    try {
+      plain = decrypt(p);
+    } catch (_) {
+      return false;
+    }
+    if (plain.length != 128) return false;
+    final pub = Uint8List.sublistView(plain, 0, 64);
+    final sig = Uint8List.sublistView(plain, 64, 128);
+    final who = RnsIdentity.fromPublicKey(Uint8List.fromList(pub));
+    final signed = Uint8List.fromList([...linkId!, ...pub]);
+    if (!await who.validate(Uint8List.fromList(sig), signed)) return false;
+    remoteIdentity = who;
+    return true;
+  }
+
+  /// Initiator: the LINKIDENTIFY packet that tells the responder we are [me].
+  Future<RnsPacket> identifyPacket(RnsIdentity me) async {
+    final pub = me.getPublicKey();
+    final sig = await me.sign([...linkId!, ...pub]);
+    return encrypt(Uint8List.fromList([...pub, ...sig]),
+        context: RnsContext.linkIdentify);
+  }
+
+  /// Responder: the proof that [p], a DATA packet on this link, arrived
+  /// (RNS Link.prove_packet, explicit form): packet hash + our signature
+  /// over it, a PROOF to the link, not encrypted.
+  Future<RnsPacket> provePacket(RnsPacket p) async {
+    final id = _localIdentity;
+    if (id == null) throw StateError('provePacket is responder-only');
+    final h = p.packetHash();
+    final sig = await id.sign(h);
+    return RnsPacket(
+      destHash: linkId!,
+      data: Uint8List.fromList([...h, ...sig]),
+      headerType: RnsHeaderType.header1,
+      transportType: RnsTransportType.broadcast,
+      destType: RnsDestType.link,
+      packetType: RnsPacketType.proof,
+      context: RnsContext.none,
     );
   }
 
