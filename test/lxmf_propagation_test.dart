@@ -95,6 +95,26 @@ void main() {
     });
   });
 
+  test('forceStamp stamps one announce while the fleet switch is off',
+      () async {
+    expect(RnsStamps.stampAnnounces, isFalse);
+    final id = await RnsIdentity.generate();
+    final node = LxmfPropagationNode(
+        identity: id, store: LxmfMemoryPropagationStore(), name: 'X3TEST');
+    final ad = node.appData();
+    final plain = await RnsAnnounceBuilder.build(
+        id, kLxmfApp, kLxmfPropagationAspects, appData: ad);
+    final stamped = await RnsAnnounceBuilder.build(
+        id, kLxmfApp, kLxmfPropagationAspects,
+        appData: ad, forceStamp: true);
+    final a = (await validateAnnounce(plain))!;
+    final b = (await validateAnnounce(stamped))!;
+    expect(a.stampValue, isNull);
+    expect(b.stampValue, isNotNull);
+    expect(b.appData, ad, reason: 'the stamp block is taken off again');
+    expect(LxmfPropAnnounce.parse(msgpackDecode(b.appData))?.name, 'X3TEST');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   group('node logic', () {
     test('upload keeps stamped entries, refuses bad stamps and copies',
         () async {

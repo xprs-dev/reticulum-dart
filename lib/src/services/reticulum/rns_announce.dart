@@ -91,7 +91,10 @@ class RnsAnnounce {
 class RnsAnnounceBuilder {
   /// Build the announce packet for [identity]'s SINGLE/IN destination named
   /// (appName, aspects). Emits without a ratchet. Returns a ready-to-send
-  /// [RnsPacket] (ANNOUNCE, HEADER_1, broadcast).
+  /// [RnsPacket] (ANNOUNCE, HEADER_1, broadcast). [forceStamp] stamps this
+  /// one announce even while [RnsStamps.stampAnnounces] is off: for a
+  /// destination no older XPRS node reads the app_data of (the LXMF
+  /// propagation node), which Python RNS 1.6.2 drops unstamped.
   static Future<RnsPacket> build(
     RnsIdentity identity,
     String appName,
@@ -100,12 +103,13 @@ class RnsAnnounceBuilder {
     int nowSeconds = -1,
     Uint8List? stamp,
     double linkCost = RnsStamps.linkRequestCost,
+    bool forceStamp = false,
   }) async {
     final destHash = RnsDestination.hash(identity, appName, aspects);
     final nameHash = RnsDestination.nameHash(appName, aspects);
     final publicKey = identity.getPublicKey();
     final randomHash = _randomHash(nowSeconds);
-    if (stamp == null && RnsStamps.stampAnnounces) {
+    if (stamp == null && (RnsStamps.stampAnnounces || forceStamp)) {
       stamp = await RnsStamps.destinationStamp(destHash, publicKey, nameHash);
     }
     // A destination's stamp (Reticulum 1.6) closes its app_data, signed
