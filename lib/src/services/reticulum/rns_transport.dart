@@ -170,6 +170,10 @@ class RnsTransport implements RnsInterfaceRegistry {
   final List<RnsInterface> _interfaces = [];
   final Map<String, RnsPathEntry> _paths = {};
 
+  /// Destinations whose unforwarded link requests were last logged: when,
+  /// and how many came since (one line a minute each).
+  final Map<String, (int, int)> _unforwardedLogged = {};
+
   /// LRU cap on the path table. A phone leaf attached to a full transport hub
   /// hears the entire network's announces; without a cap the table grows
   /// unbounded (the old out-of-memory). 2048 is far more than any one device
@@ -1243,10 +1247,27 @@ class RnsTransport implements RnsInterfaceRegistry {
       // unless we've dropped to passive (leaf) mode to shed CPU load.
       final fwd = transportId != null && !_passive && _maybeForward(p, viaArg);
       if (!fwd && p.packetType == RnsPacketType.linkRequest && p.headerType == RnsHeaderType.header2) {
-        final tid = p.transportId;
-        log?.call('link request to ${_hex(p.destHash).substring(0, 8)} via $viaArg: '
-            'not forwarded (for us: ${tid != null && transportId != null && _eq(tid, transportId!)}, '
-            'path: ${_paths.containsKey(_hex(p.destHash))}, passive: $_passive)');
+        // Once a minute per destination, with how many since: a peer that
+        // keeps retrying a link through us sent ~100 a second on TANK2's LAN
+        // (2026-12-15) and this line was the whole log ring
+        // (docs/performance.md 8.10).
+        final dest = _hex(p.destHash).substring(0, 8);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final seen = _unforwardedLogged[dest];
+        if (seen == null || now - seen.$1 >= 60000) {
+          final tid = p.transportId;
+          final more = seen == null || seen.$2 == 0 ? '' : ', ${seen.$2} more since';
+          log?.call('link request to $dest via $viaArg: '
+              'not forwarded (for us: ${tid != null && transportId != null && _eq(tid, transportId!)}, '
+              'path: ${_paths.containsKey(_hex(p.destHash))}, passive: $_passive$more)');
+          _unforwardedLogged.remove(dest);
+          _unforwardedLogged[dest] = (now, 0);
+          while (_unforwardedLogged.length > 64) {
+            _unforwardedLogged.remove(_unforwardedLogged.keys.first);
+          }
+        } else {
+          _unforwardedLogged[dest] = (seen.$1, seen.$2 + 1);
+        }
       }
       return null;
     }
