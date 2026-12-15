@@ -184,8 +184,59 @@ class MediaFolder {
   };
 }
 
+/// Somewhere else on this device that holds files by hash, read through
+/// when the media store does not have one: a bridge's own archive (the
+/// Telegram collection) keeps its files once, there, and a picture in a
+/// chat opens from it without a second copy here. Keys are the store's
+/// ([MediaArchive.storageKeyOf]: base64url SHA-256, 43 characters).
+abstract class MediaHolder {
+  /// The length of the file [key], or null when not held.
+  int? sizeOf(String key);
+
+  /// Bytes `[offset, offset+length)` of [key], or null when not held.
+  Uint8List? readRange(String key, int offset, int length);
+
+  /// What it knows of [key] (its type, name, size), or null when not held:
+  /// a screen decides from it that the file is here and how to show it.
+  MediaMeta? metaOf(String key);
+}
+
 class MediaArchive {
   MediaArchive._(this._dbPath);
+
+  /// The other holders on this device, asked in order when this archive
+  /// misses (by [has], [sizeOf], [get] and [readRange]).
+  static final List<MediaHolder> holders = [];
+
+  static int? _heldSize(String key) {
+    for (final h in holders) {
+      try {
+        final n = h.sizeOf(key);
+        if (n != null) return n;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static MediaMeta? _heldMeta(String key) {
+    for (final h in holders) {
+      try {
+        final m = h.metaOf(key);
+        if (m != null) return m;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static Uint8List? _heldRange(String key, int offset, int length) {
+    for (final h in holders) {
+      try {
+        if (h.sizeOf(key) == null) continue;
+        return h.readRange(key, offset, length);
+      } catch (_) {}
+    }
+    return null;
+  }
 
   /// Fired after bytes land, whichever door they came through: a chat
   /// download, a packet-lane assembly, a bulk-lane completion, a torrent, a
@@ -194,6 +245,15 @@ class MediaArchive {
   /// dedup branch too (the caller learns the file is held either way).
   /// Arguments: the 43-char base64url sha, the size in bytes, the extension.
   void Function(String sha256, int size, String ext)? onPut;
+
+  /// A [MediaHolder] says a file arrived there: every store's [onPut]
+  /// fires as if the bytes had landed here, so a screen waiting for that
+  /// file shows it (it reads it through the holder).
+  static void holderPut(String sha256, int size, String ext) {
+    for (final a in _instances.values) {
+      a._notifyPut(sha256, size, ext);
+    }
+  }
 
   void _notifyPut(String sha256, int size, String ext) {
     final cb = onPut;
@@ -837,8 +897,11 @@ class MediaArchive {
     final db = _ensureDb();
     if (key == null || db == null) return null;
     try {
-      final size = sizeOf(key);
-      if (size == null) return null;
+      final size = _localSize(db, key);
+      if (size == null) {
+        final held = _heldSize(key);
+        return held == null ? null : _heldRange(key, 0, held);
+      }
       final out = BytesBuilder(copy: false);
       for (final part in partsOf(db, key)) {
         out.add(part);
@@ -859,13 +922,17 @@ class MediaArchive {
     final db = _ensureDb();
     if (key == null || db == null) return null;
     try {
-      final rows = db.select('SELECT size FROM media WHERE sha256=?', [key]);
-      if (rows.isEmpty) return null;
-      return rows.first['size'] as int;
+      return _localSize(db, key) ?? _heldSize(key);
     } catch (e) {
       debugPrint('MediaArchive: sizeOf failed: $e');
       return null;
     }
+  }
+
+  static int? _localSize(ZxSqlDb db, String key) {
+    final rows = db.select('SELECT size FROM media WHERE sha256=?', [key]);
+    if (rows.isEmpty) return null;
+    return rows.first['size'] as int;
   }
 
   /// Bytes `[offset, offset+length)` of a held entry, read from the pieces
@@ -878,8 +945,13 @@ class MediaArchive {
     final db = _ensureDb();
     if (key == null || db == null || offset < 0 || length <= 0) return null;
     try {
-      final size = sizeOf(key);
-      if (size == null || offset >= size) return null;
+      final size = _localSize(db, key);
+      if (size == null) {
+        final held = _heldSize(key);
+        if (held == null || offset >= held) return null;
+        return _heldRange(key, offset, length);
+      }
+      if (offset >= size) return null;
       final end = (offset + length).clamp(0, size);
       final out = BytesBuilder(copy: false);
       for (final r in db.select(
@@ -922,7 +994,8 @@ class MediaArchive {
     final db = _ensureDb();
     if (key == null || db == null) return false;
     try {
-      return db.select('SELECT 1 FROM media WHERE sha256=?', [key]).isNotEmpty;
+      return db.select('SELECT 1 FROM media WHERE sha256=?', [key]).isNotEmpty ||
+          _heldSize(key) != null;
     } catch (_) {
       return false;
     }
@@ -941,7 +1014,7 @@ class MediaArchive {
         'FROM media WHERE sha256=?',
         [key],
       );
-      if (rows.isEmpty) return null;
+      if (rows.isEmpty) return _heldMeta(key);
       final r = rows.first;
       List<String> tags = const [];
       final rawTags = r['tags'];
