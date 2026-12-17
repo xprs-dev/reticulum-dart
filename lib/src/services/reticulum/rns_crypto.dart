@@ -271,6 +271,22 @@ class RnsCrypto {
     );
     return out is bool ? out : null;
   }
+
+  /// An XPRS signature (the 48-byte short Schnorr, secp256k1) over [digest]
+  /// with the private scalar [d] (32 bytes, big-endian), on the crypto
+  /// worker. Null when the worker is unavailable: the caller signs inline.
+  /// For signatures nobody waits on (a receipt repeated for a copy heard
+  /// again): each is tens of ms of pure Dart on a phone, and a catch-up
+  /// page asked for a dozen of them in one turn of the isolate that draws.
+  static Future<Uint8List?> xprsSign(Uint8List d, Uint8List digest) async {
+    if (_onWeb) return null;
+    final out = await _CryptoWorker.instance.request(
+      _CryptoOp.xprsSign,
+      a: d,
+      b: digest,
+    );
+    return out is Uint8List ? out : null;
+  }
 }
 
 /// Compiled for a browser (no isolates there).
@@ -285,6 +301,7 @@ enum _CryptoOp {
   x25519Gen,
   edGen,
   xprsVerify,
+  xprsSign,
 }
 
 /// One long-lived crypto isolate for every hot Curve25519 operation. Pure-Dart
@@ -475,6 +492,12 @@ Future<void> _cryptoWorkerMain(SendPort toMain) async {
           out = c2!.length == 48
               ? XprsCrypto.verify(b!, c2, a)
               : XprsCrypto.bip340Verify(b!, c2, a);
+        case _CryptoOp.xprsSign:
+          var d = BigInt.zero;
+          for (final byte in a) {
+            d = (d << 8) | BigInt.from(byte);
+          }
+          out = XprsCrypto.sign(b!, d);
         case _CryptoOp.edGen:
           final kp =
               a.isEmpty ? await ed.newKeyPair() : await ed.newKeyPairFromSeed(a);
