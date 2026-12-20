@@ -178,7 +178,11 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// hears the entire network's announces; without a cap the table grows
   /// unbounded (the old out-of-memory). 2048 is far more than any one device
   /// talks to while keeping memory bounded.
-  static const int _maxPaths = 2048;
+  ///
+  /// A peer heard directly on a connection that is still up is never what
+  /// the cap drops (see [_evictPastCap]): there are only as many as there
+  /// are live neighbours, and losing one cut a hub's own clients off.
+  final int maxPaths;
 
   // Budget for verifying announces from *new* destinations, so a public hub's
   // network-wide flood can't build an endless crypto backlog on phone hardware.
@@ -346,7 +350,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
   }
 
-  RnsTransport({this.log, this.transportId});
+  RnsTransport({this.log, this.transportId, this.maxPaths = 2048});
 
   int get pathCount => _paths.length;
 
@@ -1482,7 +1486,7 @@ class RnsTransport implements RnsInterfaceRegistry {
             '->${_speedRank(via)}, hops ${existing.hops}->$pathHops)');
       }
       // Re-insert at the tail so recently-heard destinations are youngest —
-      // the table is an LRU bounded by [_maxPaths] (below) so the network-wide
+      // the table is an LRU bounded by [maxPaths] (below) so the network-wide
       // announce flood can't grow it without bound (the old OOM).
       _paths.remove(key);
       _clearAsk(key); // answered — the next genuine need may ask immediately
@@ -1501,10 +1505,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       );
       onPathChanged?.call(_paths[key]!);
       if (_pathWaiters.isNotEmpty) _answerWaiters(key);
-      // Evict the oldest entries past the cap (insertion order = age).
-      while (_paths.length > _maxPaths) {
-        _paths.remove(_paths.keys.first);
-      }
+      _evictPastCap();
     }
 
     // Relay the announce onward only as an active transport node. In passive
@@ -1512,6 +1513,24 @@ class RnsTransport implements RnsInterfaceRegistry {
     // delivery, but we don't carry the network's flood on our back.
     if (!_passive) _rebroadcast(p, ann, pathHops, via);
     return ann;
+  }
+
+  /// Drop the oldest paths past [maxPaths] (insertion order = age), except a
+  /// peer heard directly (one hop or none) on an interface that is still up:
+  /// that one goes to the young end instead. A hub hears the whole network's
+  /// announces, and a client that announces once an hour was the oldest entry
+  /// long before its next one: n5 dropped the path to a board on its own
+  /// socket, learned it again from a copy eight hops away through another
+  /// hub, and every link request to the board went there and was lost
+  /// (2026-12-20, X3K9Y4 behind n5). Bounded: at most [maxPaths] steps.
+  void _evictPastCap() {
+    var steps = _paths.length;
+    while (_paths.length > maxPaths && steps-- > 0) {
+      final key = _paths.keys.first;
+      final e = _paths.remove(key)!;
+      if (e.hops <= 1 && _ifaceByLabel(e.via) != null) _paths[key] = e;
+    }
+    // Every entry left is a live neighbour: the cap gives way, not them.
   }
 
   /// Transport-node forwarding of non-announce packets. Returns true if the
