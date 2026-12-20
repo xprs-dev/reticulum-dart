@@ -141,6 +141,8 @@ class FileTransferNode {
   final PartialStore? partialStore;
 
   final Map<String, _ServeEntry> _serve = {}; // link_id hex -> serve
+  /// Serve handshakes under way, by link id (see [_acceptLink]).
+  final Map<String, Future<void>> _serveAccepting = {};
   final Map<String, _FetchEntry> _fetch = {}; // link_id hex -> fetch
   final Map<String, _PieceEntry> _pieces = {}; // link_id hex -> piece peer
   // Coalesce concurrent fetches of the SAME file (content-addressed) so two
@@ -445,12 +447,23 @@ class FileTransferNode {
     // repeats, while the ephemeral keypair does not — re-keying it makes every
     // later packet from the initiator fail its HMAC. Replay the proof instead.
     // The DHT serve path below already does this; this one did not.
-    final known = _serve[_hex(RnsLink.linkIdFromRequest(request))];
+    final reqId = _hex(RnsLink.linkIdFromRequest(request));
+    // Two copies arriving together (one per interface: a phone on the LAN
+    // and on a hub) both passed the check below before the first one's
+    // handshake finished, and the second re-keyed the link: n5 logged
+    // "accepted link" twice for one id and the phone's piece requests failed
+    // their HMAC. A copy that finds a handshake running waits for it, then
+    // replays its proof, as _acceptDhtLink does.
+    final running = _serveAccepting[reqId];
+    if (running != null) await running;
+    final known = _serve[reqId];
     if (known != null) {
       final cached = known.proof;
       if (cached != null) send(cached);
       return;
     }
+    final done = Completer<void>();
+    _serveAccepting[reqId] = done.future;
     try {
       final link =
           await RnsLink.responder(identity, request, arrivalHwMtu: arrivalHwMtu);
@@ -478,6 +491,9 @@ class FileTransferNode {
       send(proof);
     } catch (e) {
       log?.call('files: accept link failed: $e');
+    } finally {
+      _serveAccepting.remove(reqId);
+      done.complete();
     }
   }
 

@@ -298,6 +298,51 @@ void main() {
     expect(none, isTrue);
   }, timeout: const Timeout(Duration(minutes: 4)));
 
+  test('a link request that arrives twice at once (LAN and hub) still '
+      'gives one working link', () async {
+    // n5, 2026-12-20: a phone on the LAN and on the hub sent each link
+    // request over both; the provider accepted it twice, the second
+    // handshake re-keyed the link and every piece request failed.
+    final file = _bytes(256 * 1024, seed: 5); // 4 pieces
+    final hash = _sha(file);
+    final hashes = _pieceHashes(file, pieceSize);
+    final provId = await RnsIdentity.generate();
+    final fetchLoop = _Loop();
+    final provLoop = _Loop();
+    var doubled = 0;
+    provLoop.node = FileTransferNode(
+      identity: provId,
+      source: _PartialSource(file, pieceSize, {0, 1, 2, 3}),
+      send: (raw) => fetchLoop.deliver(raw),
+    );
+    fetchLoop.node = FileTransferNode(
+      identity: await RnsIdentity.generate(),
+      source: const EmptyFileSource(),
+      send: (raw) {
+        final p = RnsPacket.parse(raw);
+        if (p != null && p.packetType == RnsPacketType.linkRequest) {
+          // Both copies handled at the same time, not one after the other.
+          doubled++;
+          provLoop.node.handlePacket(p, arrivalHwMtu: 262144);
+          provLoop.node.handlePacket(RnsPacket.parse(raw)!);
+          return;
+        }
+        provLoop.deliver(raw);
+      },
+    );
+    final got = await fetchLoop.node.fetchFilePieces(
+      fileHash: hash,
+      size: file.length,
+      pieceSize: pieceSize,
+      pieceHashes: hashes,
+      providers: [RnsIdentity.fromPublicKey(provId.getPublicKey())],
+      timeout: const Duration(seconds: 60),
+    );
+    expect(doubled, greaterThan(0));
+    expect(got, isNotNull);
+    expect(_sha(got!), equals(hash));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a piece mask round-trips through the wire encoding', () {
     final m = PieceMask.empty(10 * 1024, 1024); // 10 pieces
     expect(m.count, 10);
