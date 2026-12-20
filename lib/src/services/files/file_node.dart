@@ -928,15 +928,103 @@ class FileTransferNode {
     int maxPeers = 4,
     Duration timeout = const Duration(minutes: 20),
   }) async {
-    final count = pieceCountFor(size, pieceSize);
-    if (count == 0 || pieceHashes.length != count || providers.isEmpty) {
+    final out = Uint8List(size);
+    final ok = await _pieceSwarm(
+        fileHash: fileHash,
+        size: size,
+        pieceSize: pieceSize,
+        pieceHashes: pieceHashes,
+        providers: providers,
+        maxPeers: maxPeers,
+        timeout: timeout,
+        accept: (piece, bytes) => out.setRange(
+            piece * pieceSize, piece * pieceSize + bytes.length, bytes));
+    if (!ok) return null;
+    // The whole file must still hash to what was asked for. Every piece was
+    // verified, so this can only fail if the piece-hash LIST itself was wrong —
+    // which is worth knowing loudly rather than quietly returning bad bytes.
+    final h = Uint8List.fromList(crypto.sha256.convert(out).bytes);
+    if (!RnsCrypto.constantTimeEquals(h, fileHash)) {
+      log?.call('files: pieces all verified but the file hash does not match — '
+          'the piece-hash list is wrong');
       return null;
     }
+    return out;
+  }
+
+  /// [fetchFilePieces] for a file too big to hold: each verified piece is
+  /// handed to [writePiece] (the caller writes it at `piece * pieceSize` in a
+  /// file on disk) and never kept here, so a 60 MB update costs one piece of
+  /// memory. [already] are the pieces the caller holds from an earlier
+  /// attempt (a resume); they are not asked for again. [onPiece] says each
+  /// new one landed, for the caller to note what it has. True once every
+  /// piece is written; the caller hashes the whole file itself (off the
+  /// isolate that draws), as only it can read it back.
+  Future<bool> fetchFilePiecesTo({
+    required Uint8List fileHash,
+    required int size,
+    required int pieceSize,
+    required List<Uint8List> pieceHashes,
+    required List<RnsIdentity> providers,
+    required Future<void> Function(int piece, Uint8List bytes) writePiece,
+    Set<int> already = const {},
+    int maxPeers = 4,
+    Duration timeout = const Duration(minutes: 20),
+  }) async {
+    // Writes go one after another, in the order the pieces were verified.
+    var writes = Future<void>.value();
+    Object? failed;
+    final ok = await _pieceSwarm(
+        fileHash: fileHash,
+        size: size,
+        pieceSize: pieceSize,
+        pieceHashes: pieceHashes,
+        providers: providers,
+        maxPeers: maxPeers,
+        timeout: timeout,
+        already: already,
+        accept: (piece, bytes) {
+          writes = writes.then((_) => writePiece(piece, bytes)).catchError(
+              (Object e) {
+            failed ??= e;
+          });
+        });
+    await writes;
+    if (failed != null) {
+      log?.call('files: writing a piece failed: $failed');
+      return false;
+    }
+    return ok;
+  }
+
+  /// The swarm behind both: every piece verified against [pieceHashes] and
+  /// handed to [accept] once; true when all of them were.
+  Future<bool> _pieceSwarm({
+    required Uint8List fileHash,
+    required int size,
+    required int pieceSize,
+    required List<Uint8List> pieceHashes,
+    required List<RnsIdentity> providers,
+    required void Function(int piece, Uint8List bytes) accept,
+    Set<int> already = const {},
+    int maxPeers = 4,
+    Duration timeout = const Duration(minutes: 20),
+  }) async {
+    final count = pieceCountFor(size, pieceSize);
+    if (count == 0 || pieceHashes.length != count || providers.isEmpty) {
+      return false;
+    }
     final key = _hex(fileHash);
-    final out = Uint8List(size);
     final done = List<bool>.filled(count, false);
     var haveCount = 0;
-    _pieceProgress[key] = (have: 0, total: count);
+    for (final i in already) {
+      if (i >= 0 && i < count && !done[i]) {
+        done[i] = true;
+        haveCount++;
+      }
+    }
+    if (haveCount == count) return true;
+    _pieceProgress[key] = (have: haveCount, total: count);
 
     // Open up to maxPeers links, in parallel. A peer that never completes its
     // handshake, or holds nothing, simply isn't in the swarm.
@@ -955,7 +1043,7 @@ class FileTransferNode {
     if (peers.isEmpty) {
       log?.call('files: no piece peers answered for ${key.substring(0, 8)}');
       _pieceProgress.remove(key);
-      return null;
+      return false;
     }
     log?.call('files: piece swarm for ${key.substring(0, 8)}: '
         '${peers.length} peer(s), $count piece(s) of $pieceSize B');
@@ -1033,9 +1121,8 @@ class FileTransferNode {
                 _closePiecePeer(peer);
                 return;
               }
-              out.setRange(piece * pieceSize,
-                  piece * pieceSize + bytes.length, bytes);
               done[piece] = true;
+              accept(piece, bytes);
               haveCount++;
               peer.served++;
               _pieceProgress[key] = (have: haveCount, total: count);
@@ -1058,18 +1145,9 @@ class FileTransferNode {
 
     if (haveCount < count) {
       log?.call('files: piece fetch incomplete ($haveCount/$count)');
-      return null;
+      return false;
     }
-    // The whole file must still hash to what was asked for. Every piece was
-    // verified, so this can only fail if the piece-hash LIST itself was wrong —
-    // which is worth knowing loudly rather than quietly returning bad bytes.
-    final h = Uint8List.fromList(crypto.sha256.convert(out).bytes);
-    if (!RnsCrypto.constantTimeEquals(h, fileHash)) {
-      log?.call('files: pieces all verified but the file hash does not match — '
-          'the piece-hash list is wrong');
-      return null;
-    }
-    return out;
+    return true;
   }
 
   int _holdersOf(List<_PieceEntry> peers, int piece) {

@@ -256,6 +256,48 @@ void main() {
     expect(got, isNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('writes each verified piece out and keeps none (a file too big to '
+      'hold), and a resume asks only for what is missing', () async {
+    final file = _bytes(512 * 1024, seed: 17); // 8 pieces
+    final hash = _sha(file);
+    final hashes = _pieceHashes(file, pieceSize);
+    final a = _PartialSource(file, pieceSize, {0, 1, 2, 3, 4, 5, 6, 7});
+    final (fetcher, pubs) = await swarm([a]);
+
+    // A first attempt that already holds pieces 0..5: only 6 and 7 are asked.
+    final disk = Uint8List(file.length)
+      ..setRange(0, 6 * pieceSize, file.sublist(0, 6 * pieceSize));
+    final written = <int>[];
+    final ok = await fetcher.fetchFilePiecesTo(
+      fileHash: hash,
+      size: file.length,
+      pieceSize: pieceSize,
+      pieceHashes: hashes,
+      providers: pubs,
+      already: {0, 1, 2, 3, 4, 5},
+      writePiece: (piece, bytes) async {
+        written.add(piece);
+        disk.setRange(piece * pieceSize, piece * pieceSize + bytes.length, bytes);
+      },
+      timeout: const Duration(minutes: 3),
+    );
+    expect(ok, isTrue);
+    expect(written..sort(), [6, 7], reason: 'the held pieces are not asked again');
+    expect(_sha(disk), equals(hash));
+
+    // Every piece held already: done without asking anybody.
+    final none = await fetcher.fetchFilePiecesTo(
+      fileHash: hash,
+      size: file.length,
+      pieceSize: pieceSize,
+      pieceHashes: hashes,
+      providers: pubs,
+      already: {for (var i = 0; i < 8; i++) i},
+      writePiece: (_, _) async => fail('nothing is missing'),
+    );
+    expect(none, isTrue);
+  }, timeout: const Timeout(Duration(minutes: 4)));
+
   test('a piece mask round-trips through the wire encoding', () {
     final m = PieceMask.empty(10 * 1024, 1024); // 10 pieces
     expect(m.count, 10);
