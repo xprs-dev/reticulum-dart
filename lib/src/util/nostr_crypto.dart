@@ -263,8 +263,16 @@ class NostrCrypto {
   /// `X1ABCD-1` and `X1ABCD-2` are two devices of one operator (spec section
   /// 3.1), so everything keyed on a *person* -- a thread, a reputation, a
   /// block, a follow -- keys on what this returns.
-  static String bareCallsign(String callsign) =>
-      callsign.trim().toUpperCase().split('-').first;
+  ///
+  /// An e-mail address is the other network's own name for a person who
+  /// writes through an e-mail gateway (XPRS.md 3.2): it has no device
+  /// suffix, a `-` inside it is part of the name, and it is kept in lower
+  /// case, as it is written. `john-doe@example.org` stays whole.
+  static String bareCallsign(String callsign) {
+    final c = callsign.trim();
+    if (c.contains('@')) return c.toLowerCase();
+    return c.toUpperCase().split('-').first;
+  }
 
   /// Whether [callsign] could have been derived from [publicKeyHex].
   ///

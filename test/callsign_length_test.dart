@@ -75,6 +75,11 @@ void main() {
       expect(NostrCrypto.bareCallsign('  x1abcd-2 '), 'X1ABCD');
     });
 
+    test('an e-mail address is kept whole, in lower case', () {
+      expect(NostrCrypto.bareCallsign(' John-Doe@Example.org '),
+          'john-doe@example.org');
+    });
+
     test('every length keeps its suffix behaviour', () {
       for (var n = 2; n <= 5; n++) {
         final call = 'X1${body.substring(0, n)}';
