@@ -23,6 +23,7 @@
 // How media bytes travel between stations is OUT OF SCOPE here — the archive
 // only answers "do I have the bytes for this hash" locally.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -570,6 +571,180 @@ class MediaArchive {
     }
     _notifyPut(key, data.length, e);
     return token;
+  }
+
+  // ── Off the isolate that asks ───────────────────────────────────────────
+  //
+  // Storing a file is a SHA-256 and a SHA-1 over every byte, compression and
+  // encryption of its pieces and a commit; reading one whole is the reverse.
+  // On the isolate that draws that is a frozen screen for as long as it
+  // takes (a 5 MB picture: about half a second on a phone). The host gives
+  // each store a worker ([offThread]: the core's media store worker) that
+  // opens the same file; the calls below hand it the work and answer when it
+  // is done. Without a worker (the web, a test, a tool) they do the work
+  // here, as the plain calls do. New code calls these, never the plain ones,
+  // from anything a screen waits for.
+
+  /// Whether the store's file opens (opening it when it was not).
+  bool get opens => _ensureDb() != null;
+
+  /// Runs [op] with [arg] for this store on its worker and answers what
+  /// [workerHandle] returned there, or [notRun] when there is no worker.
+  static Future<Object?> Function(MediaArchive a, String op, Object? arg)?
+      offThread;
+
+  /// What [offThread] answers when it did not run the operation.
+  static const Object notRun = _NotRun();
+
+  Future<Object?> _off(String op, Object? arg) async {
+    final f = offThread;
+    if (f == null) return notRun;
+    try {
+      return await f(this, op, arg);
+    } catch (e) {
+      debugPrint('MediaArchive: $op off thread failed: $e');
+      return notRun;
+    }
+  }
+
+  /// [putBytes], off the isolate that asks.
+  Future<String> putBytesAsync(
+    Uint8List data,
+    String ext, {
+    String? name,
+    String? description,
+    List<String>? tags,
+  }) {
+    // No worker: done before returning, as the plain call.
+    if (offThread == null) {
+      return Future.value(putBytes(data, ext,
+          name: name, description: description, tags: tags));
+    }
+    return _off('put', [data, ext, name, description, tags]).then((got) =>
+        got is List
+            ? _landed(got)
+            : putBytes(data, ext,
+                name: name, description: description, tags: tags));
+  }
+
+  /// [putHosted], off the isolate that asks.
+  Future<String> putHostedAsync(
+    Uint8List data,
+    String ext, {
+    required String originPubHex,
+    required int tier,
+    int? receivedAtMs,
+    bool pin = false,
+  }) {
+    String here() => putHosted(data, ext,
+        originPubHex: originPubHex,
+        tier: tier,
+        receivedAtMs: receivedAtMs,
+        pin: pin);
+    if (offThread == null) return Future.value(here());
+    return _off('putHosted',
+            [data, ext, originPubHex, tier, receivedAtMs, pin])
+        .then((got) => got is List ? _landed(got) : here());
+  }
+
+  /// What a worker's write answered: `[token, key, size, ext, stored]`.
+  /// Says the file is here ([onPut]) on this isolate, where the listeners are.
+  String _landed(List got) {
+    if (got[4] == true) {
+      _notifyPut(got[1] as String, got[2] as int, got[3] as String);
+    }
+    return got[0] as String;
+  }
+
+  /// [get], off the isolate that asks. A file another holder on this device
+  /// keeps is read through that holder here, as [get] does.
+  Future<Uint8List?> getAsync(String tokenOrSha256) async {
+    final key = _keyOf(tokenOrSha256);
+    final db = _ensureDb();
+    if (key == null || db == null) return null;
+    int? size;
+    try {
+      size = _localSize(db, key);
+    } catch (_) {}
+    if (size == null) return get(tokenOrSha256);
+    final got = await _off('get', key);
+    if (identical(got, notRun)) return get(tokenOrSha256);
+    return got is Uint8List ? got : null;
+  }
+
+  int _uploads = 0;
+
+  /// [beginHosted], off the isolate that asks: the pieces are hashed and
+  /// written on the worker, one answer per [HostedUpload.add], so a sender
+  /// is held back by the store and never queues a file in memory.
+  Future<HostedUpload?> beginHostedAsync(
+    String ext, {
+    required String originPubHex,
+    required int tier,
+    bool pin = false,
+  }) async {
+    final id = ++_uploads;
+    final got =
+        await _off('up.begin', [id, ext, originPubHex, tier, pin]);
+    if (got == true) return HostedUpload._worker(this, id, _normExt(ext));
+    final w =
+        beginHosted(ext, originPubHex: originPubHex, tier: tier, pin: pin);
+    return w == null ? null : HostedUpload._inline(this, w);
+  }
+
+  /// The worker's side of [offThread]: one operation against [a], the
+  /// worker's own handle on the store. [uploads] keeps the uploads open
+  /// between calls. What it returns must be data (it crosses isolates).
+  static Object? workerHandle(MediaArchive a,
+      Map<int, HostedWriter> uploads, String op, Object? arg) {
+    switch (op) {
+      case 'put':
+        final m = arg as List;
+        final ext = _normExt(m[1] as String);
+        final data = m[0] as Uint8List;
+        final token = a.putBytes(data, ext,
+            name: m[2] as String?,
+            description: m[3] as String?,
+            tags: (m[4] as List?)?.cast<String>());
+        final key = _keyOf(token)!;
+        return [token, key, data.length, ext, a.has(key)];
+      case 'putHosted':
+        final m = arg as List;
+        final ext = _normExt(m[1] as String);
+        final data = m[0] as Uint8List;
+        final token = a.putHosted(data, ext,
+            originPubHex: m[2] as String,
+            tier: m[3] as int,
+            receivedAtMs: m[4] as int?,
+            pin: m[5] == true);
+        final key = _keyOf(token)!;
+        return [token, key, data.length, ext, a.has(key)];
+      case 'get':
+        return a.get(arg as String);
+      case 'up.begin':
+        final m = arg as List;
+        final w = a.beginHosted(m[1] as String,
+            originPubHex: m[2] as String, tier: m[3] as int, pin: m[4] == true);
+        if (w == null) return false;
+        uploads[m[0] as int] = w;
+        return true;
+      case 'up.add':
+        final m = arg as List;
+        final w = uploads[m[0] as int];
+        if (w == null) return -1;
+        w.add(m[1] as Uint8List);
+        return w.size;
+      case 'up.finish':
+        final m = arg as List;
+        final w = uploads.remove(m[0] as int);
+        if (w == null) return null;
+        final key = w.finish(expectKey: m[1] as String?);
+        return key == null ? null : [key, w.size];
+      case 'up.abort':
+        uploads.remove(arg as int)?.abort();
+        return true;
+    }
+    return null;
   }
 
   // ── Store-and-forward hosting (third-party blobs) ─────────────────────────
@@ -1369,6 +1544,9 @@ class MediaArchive {
 
   /// Close the database (tests / teardown).
   void close() {
+    // Its worker, when it has one, ends with it.
+    final f = offThread;
+    if (f != null) unawaited(f(this, 'close', null).catchError((_) => null));
     try {
       _db?.dispose();
     } catch (_) {}
@@ -1383,6 +1561,65 @@ class _DigestSink implements Sink<crypto.Digest> {
   void add(crypto.Digest d) => value = d;
   @override
   void close() {}
+}
+
+class _NotRun {
+  const _NotRun();
+}
+
+/// One upload into [MediaArchive.beginHostedAsync]: [add] the bytes in
+/// order and wait for each, then [finish] (or [abort]).
+class HostedUpload {
+  HostedUpload._inline(this._archive, HostedWriter w)
+      : _w = w,
+        _id = 0,
+        _ext = '';
+  HostedUpload._worker(this._archive, this._id, this._ext) : _w = null;
+
+  final MediaArchive _archive;
+  final HostedWriter? _w;
+  final int _id;
+  final String _ext;
+  int _size = 0;
+  bool _done = false;
+
+  /// Bytes handed over so far.
+  int get size => _w?.size ?? _size;
+
+  Future<void> add(List<int> chunk) async {
+    if (_done) return;
+    final w = _w;
+    if (w != null) return w.add(chunk);
+    _size += chunk.length;
+    final got = await _archive._off('up.add',
+        [_id, chunk is Uint8List ? chunk : Uint8List.fromList(chunk)]);
+    if (got is! int || got < 0) {
+      _done = true;
+      throw StateError('the media store dropped the upload');
+    }
+  }
+
+  /// Files the upload; its key, or null when [expectKey] is given and the
+  /// bytes do not hash to it (then nothing is kept).
+  Future<String?> finish({String? expectKey}) async {
+    if (_done) return null;
+    _done = true;
+    final w = _w;
+    if (w != null) return w.finish(expectKey: expectKey);
+    final got = await _archive._off('up.finish', [_id, expectKey]);
+    if (got is! List) return null;
+    _archive._notifyPut(got[0] as String, got[1] as int, _ext);
+    return got[0] as String;
+  }
+
+  /// Drops what arrived.
+  Future<void> abort() async {
+    if (_done) return;
+    _done = true;
+    final w = _w;
+    if (w != null) return w.abort();
+    await _archive._off('up.abort', _id);
+  }
 }
 
 /// One upload into [MediaArchive.beginHosted]: [add] the bytes in order,

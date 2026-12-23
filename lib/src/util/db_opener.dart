@@ -15,6 +15,8 @@ library;
 
 import 'package:zx/zxdb.dart';
 
+import 'scan_guard.dart';
+
 export 'package:zx/zxdb.dart'
     show ZxSqlDb, ZxRow, ZxRows, ZxSqlDbStatement, ZxDbException, ZxDbError;
 
@@ -28,8 +30,10 @@ typedef DbOpener = ZxSqlDb Function(String path,
 /// Signature of an in-memory database opener.
 typedef DbMemoryOpener = ZxSqlDb Function();
 
-ZxSqlDb _plain(String path, {bool durable = false, bool autoCompact = true}) =>
-    ZxSqlDb.open(path, durable: durable, autoCompact: autoCompact);
+ZxSqlDb _plain(String path, {bool durable = false, bool autoCompact = true}) {
+  ScanGuard.install();
+  return ZxSqlDb.open(path, durable: durable, autoCompact: autoCompact);
+}
 
 /// The opener every store uses; a host replaces it at boot.
 DbOpener dbOpener = _plain;

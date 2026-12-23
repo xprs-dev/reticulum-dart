@@ -202,7 +202,7 @@ class BlossomServer {
       return;
     }
     final ext = _extFromType(req.headers.contentType);
-    final token = archive.putBytes(Uint8List.fromList(data), ext);
+    final token = await archive.putBytesAsync(Uint8List.fromList(data), ext);
     final ref = MediaRef.parse(token)!;
     final hex = ref.sha256Hex;
     res.statusCode = HttpStatus.ok;
@@ -329,7 +329,7 @@ class BlossomServer {
         if (builder.length > 256 * 1024 * 1024) return null;
       }
       final data = builder.takeBytes();
-      final token = archive.putBytes(Uint8List.fromList(data), ext);
+      final token = await archive.putBytesAsync(Uint8List.fromList(data), ext);
       final got = MediaRef.parse(token)!;
       if (got.sha256Hex != sha256Hex.toLowerCase()) {
         // Server lied about the content — drop it again.
