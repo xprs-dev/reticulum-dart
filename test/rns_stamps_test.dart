@@ -136,9 +136,33 @@ void main() {
   });
 
   group('stamped path requests', () {
-    test('each interface gets its own tag, stamped for it; 64 bytes, as '
+    test('70 clients of this hub share one stamp; each uplink and the LAN '
+        'have their own', () async {
+      final clients = [for (var i = 0; i < 70; i++) _Sink('lanhub#$i')];
+      final others = [
+        _Sink('up1', uplink: true),
+        _Sink('up2', uplink: true),
+        _Sink('lan', speedRank: 3),
+      ];
+      final t = RnsTransport(transportId: Uint8List(16)..[0] = 7);
+      [...clients, ...others].forEach(t.addInterface);
+      t.requestPath(Uint8List.fromList(List.generate(16, (i) => i * 3)));
+      await t.pathRequestsSent;
+      expect(t.pathRequestStamps, 4);
+      String tag(_Sink s) {
+        final p = RnsPacket.parse(s.sent.single)!;
+        expect(RnsStamps.pathRequestStamped(p.data), isTrue);
+        return p.data.sublist(32, 48).join(',');
+      }
+
+      expect({for (final c in clients) tag(c)}, hasLength(1));
+      expect({tag(clients.first), for (final o in others) tag(o)},
+          hasLength(4));
+    });
+
+    test('each uplink gets its own tag, stamped for it; 64 bytes, as '
         'Python 1.6 sends', () async {
-      final a = _Sink('a'), b = _Sink('b');
+      final a = _Sink('a', uplink: true), b = _Sink('b', uplink: true);
       final t = RnsTransport(transportId: Uint8List(16)..[0] = 7)
         ..addInterface(a)
         ..addInterface(b);
@@ -214,8 +238,12 @@ void main() {
 }
 
 class _Sink extends RnsInterface {
-  _Sink(this._label);
+  _Sink(this._label, {this.uplink = false, this.speedRank = 2});
   final String _label;
+  @override
+  final bool uplink;
+  @override
+  final int speedRank;
   final List<Uint8List> sent = [];
   @override
   String get label => _label;

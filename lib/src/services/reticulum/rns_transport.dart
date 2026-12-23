@@ -411,7 +411,11 @@ class RnsTransport implements RnsInterfaceRegistry {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final d = _hex(destHash);
     // Ours: a request for it is the host's to answer, never asked on.
-    if (_own.add(d) && _own.length > _maxDiscoveries) _own.remove(_own.first);
+    if (_own.add(d) && _own.length > _maxDiscoveries) {
+      _ownAnnounce.remove(_own.first);
+      _own.remove(_own.first);
+    }
+    _ownAnnounce[d] = raw;
     _paths.remove(d); // a path to ourselves, learned before, is none
     for (final i in _interfaces) {
       if (!i.uplink) {
@@ -847,30 +851,52 @@ class RnsTransport implements RnsInterfaceRegistry {
     // hops long through another hub, and the hub's own two-hop answer never
     // came (measured 2026-10-15, desktop and phone on rns.wisco.network).
     // A tag of our own on each interface gets each its own answer.
+    //
+    // The clients of this node's own hub share one: none of them is a hub
+    // that could be asked twice, and all their copies leave together. A stamp
+    // for each of them was 1,400 a minute on a hub of 70 clients asking its
+    // 20 paths, two thirds of a core day and night (measured 2026-12-23).
+    final clients = <RnsInterface>[];
     for (final iface in [..._interfaces]) {
-      final tag = Uint8List(16);
-      for (var i = 0; i < 16; i++) {
-        tag[i] = _rng.nextInt(256);
+      if (!iface.uplink && iface.speedRank == 2) {
+        clients.add(iface);
+      } else {
+        _askOn([iface], destHash);
       }
-      if (!RnsStamps.stampPathRequests) {
-        _emitPathRequest(iface, destHash, tag, null);
-        continue;
-      }
-      // Reticulum 1.6 stamps each request for its destination and tag; a
-      // 1.6.2 hub drops one without. Found off the UI isolate (about 57,000
-      // hashes); sent unstamped if none turns up, as the old form still
-      // reaches nodes that do not enforce.
-      final sent = RnsStamps.generate(
-              RnsStamps.pathRequestMaterial(destHash, tag),
-              RnsStamps.pathRequestValue,
-              maxRounds: 1 << 23)
-          .then((st) => _emitPathRequest(iface, destHash, tag, st),
-              onError: (Object _) => _emitPathRequest(iface, destHash, tag, null));
-      _stamping.add(sent);
-      sent.whenComplete(() => _stamping.remove(sent));
     }
+    if (clients.isNotEmpty) _askOn(clients, destHash);
     log?.call('path request -> ${_hex(destHash)}');
   }
+
+  /// One path request, one tag, one stamp, on each of [ifaces].
+  void _askOn(List<RnsInterface> ifaces, Uint8List destHash) {
+    final tag = Uint8List(16);
+    for (var i = 0; i < 16; i++) {
+      tag[i] = _rng.nextInt(256);
+    }
+    void emit(Uint8List? stamp) {
+      for (final iface in ifaces) {
+        _emitPathRequest(iface, destHash, tag, stamp);
+      }
+    }
+
+    if (!RnsStamps.stampPathRequests) return emit(null);
+    // Reticulum 1.6 stamps each request for its destination and tag; a
+    // 1.6.2 hub drops one without. Found off the UI isolate (about 57,000
+    // hashes); sent unstamped if none turns up, as the old form still
+    // reaches nodes that do not enforce.
+    pathRequestStamps++;
+    final sent = RnsStamps.generate(
+            RnsStamps.pathRequestMaterial(destHash, tag),
+            RnsStamps.pathRequestValue,
+            maxRounds: 1 << 23)
+        .then(emit, onError: (Object _) => emit(null));
+    _stamping.add(sent);
+    sent.whenComplete(() => _stamping.remove(sent));
+  }
+
+  /// Stamps looked for since start: the dear part of asking for a path.
+  int pathRequestStamps = 0;
 
   final Set<Future<void>> _stamping = {};
 
@@ -1212,11 +1238,17 @@ class RnsTransport implements RnsInterfaceRegistry {
           return null;
         }
         final wanted = Uint8List.sublistView(p.data, 0, 16);
-        if (_ifaceByLabel(viaArg)?.quiet ?? false) {
+        // A hub and a quiet client get the answer alone. On the LAN and on
+        // radio the host also announces the rest, so one request there
+        // resolves every service.
+        final asker = _ifaceByLabel(viaArg);
+        final answered = _answerOwn(wanted, viaArg);
+        if (!answered && (asker?.quiet ?? false)) {
           _quietAskedMs[viaArg] = DateTime.now().millisecondsSinceEpoch;
         }
         final cb = onPathRequest;
-        if (cb != null) {
+        if (cb != null &&
+            !(answered && asker != null && (asker.uplink || asker.quiet))) {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
           final key = _hex(wanted);
           if (nowMs - (_pathAskedAt[key] ?? 0) > 2000) {
@@ -1599,6 +1631,47 @@ class RnsTransport implements RnsInterfaceRegistry {
 
   /// This node's own destinations, as it announces them ([sendAnnounce]).
   final Set<String> _own = <String>{};
+
+  /// The last announce of each, to answer who asks for it ([_answerOwn]).
+  final Map<String, Uint8List> _ownAnnounce = {};
+
+  /// [wanted] is ours and [via] asked for it: our announce goes back there,
+  /// and only there, as a path response, as Reticulum does. The host used to
+  /// announce everything to everybody instead, at most every 30 s and to a hub
+  /// hardly ever ([sendAnnounce]): 23 requests in 15 minutes, none answered,
+  /// and after a restart of its hub a node could not be found until its next
+  /// announce (measured 2026-12-23). False when nothing was announced yet.
+  bool _answerOwn(Uint8List wanted, String via) {
+    final key = _hex(wanted);
+    final raw = _ownAnnounce[key];
+    final out = _ifaceByLabel(via);
+    if (raw == null || out == null) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final gate = '$key|$via';
+    if (nowMs - (_pathAskedAt[gate] ?? 0) <= 2000) return true;
+    if (_pathAskedAt.length >= 512) {
+      _pathAskedAt.removeWhere((_, at) => nowMs - at > 2000);
+    }
+    _pathAskedAt[gate] = nowMs;
+    final p = RnsPacket.parse(raw);
+    if (p == null) return false;
+    out.send(RnsPacket(
+      destHash: p.destHash,
+      data: p.data,
+      packetType: RnsPacketType.announce,
+      context: RnsContext.pathResponse,
+      headerType: RnsHeaderType.header1,
+      transportType: RnsTransportType.broadcast,
+      destType: p.destType,
+      hops: 0,
+    ).pack());
+    _ownAnswers++;
+    return true;
+  }
+
+  /// Requests for our own destinations answered since start.
+  int get ownPathAnswers => _ownAnswers;
+  int _ownAnswers = 0;
 
   /// Path discovery: when each destination was last asked on for others.
   final Map<String, int> _discoveredAt = {};

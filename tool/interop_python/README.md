@@ -34,3 +34,11 @@ Requests, both ways (a second Python instance for the Python end):
 id) and /big (200 kB, a bz2 response Resource). A Python client gets /small
 from a Dart server, and /big only with python-ids
 (RnsRequestServer.pythonRequestIds, off until the fleet takes both ids).
+
+Answering for our own destination (2026-12-23). The Dart node announces
+nothing on the connection; Python asks and has to get the path:
+
+    python3 -I tool/interop_python/own_path.py ref cfg           # instead of node.py
+    dart run tool/interop_python/own_path.dart                   # DEST <hash>
+
+and type that hash into the first one.

@@ -12,8 +12,10 @@ import 'package:test/test.dart';
 import 'package:reticulum/reticulum.dart';
 
 class _Iface extends RnsInterface {
-  _Iface(this._label);
+  _Iface(this._label, {this.uplink = false});
   final String _label;
+  @override
+  final bool uplink;
   final List<Uint8List> sent = [];
   @override
   String get label => _label;
@@ -52,5 +54,44 @@ void main() {
     await t.ingest(_pathRequest(_dest(7)), 'hub');
     await t.ingest(_pathRequest(_dest(7)), 'hub');
     expect(asked, 1);
+  });
+
+  test('one of ours is answered at once, to the asker alone, however often '
+      'we announced', () async {
+    final hub = _Iface('hub', uplink: true), other = _Iface('other', uplink: true);
+    final lan = _Iface('lan');
+    final us = RnsTransport(transportId: Uint8List(16)..[0] = 1)
+      ..addInterface(hub)
+      ..addInterface(other)
+      ..addInterface(lan);
+    var handedUp = 0;
+    us.onPathRequest = (_) => handedUp++;
+    final id = await RnsIdentity.generate();
+    final ann = await RnsAnnounceBuilder.build(id, 'asked', const ['x']);
+    us.sendAnnounce(ann.pack(), ann.destHash);
+    us.sendAnnounce(ann.pack(), ann.destHash); // held back from the hubs
+    for (final i in [hub, other, lan]) {
+      i.sent.clear();
+    }
+
+    await us.ingest(_pathRequest(ann.destHash), 'hub');
+    expect(hub.sent, hasLength(1));
+    expect(other.sent, isEmpty);
+    expect(lan.sent, isEmpty);
+    expect(handedUp, 0, reason: 'nothing announced to everybody for it');
+    final answer = RnsPacket.parse(hub.sent.single)!;
+    expect(answer.context, RnsContext.pathResponse);
+
+    // Who asked now has the path.
+    final asker = RnsTransport(transportId: Uint8List(16)..[0] = 2)
+      ..addInterface(_Iface('up'));
+    await asker.ingest(answer, 'up');
+    expect(asker.hasPath(ann.destHash), isTrue);
+
+    await us.ingest(_pathRequest(ann.destHash), 'hub');
+    expect(hub.sent, hasLength(1), reason: 'once in 2 s for one asker');
+    await us.ingest(_pathRequest(ann.destHash), 'lan');
+    expect(lan.sent, hasLength(1), reason: 'another asker has its own');
+    expect(handedUp, 1);
   });
 }

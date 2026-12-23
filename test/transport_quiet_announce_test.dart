@@ -51,20 +51,33 @@ void main() {
     expect(web.sent, isEmpty, reason: 'nothing it did not ask for');
     expect(t.quietAnnouncesHeld, 1);
 
-    // It asks; the host answers by announcing its destinations.
+    // It asks: that one answer, and nothing announced for it.
     var asked = 0;
     t.onPathRequest = (_) => asked++;
     await t.ingest(_pathRequest(ann.destHash), 'web');
-    expect(asked, 1);
-    t.sendAnnounce(raw, ann.destHash);
+    expect(asked, 0);
     expect(web.sent.length, 1, reason: 'the answer to its request');
-
-    // The window over, it is quiet again.
-    t.quietAnnounceWindow = Duration.zero;
-    await Future<void>.delayed(const Duration(milliseconds: 5));
+    t.sendAnnounce(raw, ann.destHash);
     t.sendAnnounce(raw, ann.destHash);
     expect(web.sent.length, 1);
     expect(lan.sent.length, 3, reason: 'a LAN peer hears every one');
+  });
+
+  test('asked before the first announce, the host announces and it hears it',
+      () async {
+    final web = _Iface('web', q: true);
+    final t = RnsTransport(transportId: Uint8List(16)..[0] = 1)
+      ..addInterface(web);
+    final me = await RnsIdentity.generate();
+    final ann = await RnsAnnounceBuilder.build(me, 'quiet', const ['x']);
+    t.onPathRequest = (_) => t.sendAnnounce(ann.pack(), ann.destHash);
+    await t.ingest(_pathRequest(ann.destHash), 'web');
+    expect(web.sent, hasLength(1));
+    // The window over, it is quiet again.
+    t.quietAnnounceWindow = Duration.zero;
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    t.sendAnnounce(ann.pack(), ann.destHash);
+    expect(web.sent, hasLength(1));
   });
 
   test('a request from another interface opens nothing for the quiet one',
