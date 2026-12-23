@@ -656,7 +656,11 @@ class MediaArchive {
       // Parts of an upload a crash interrupted.
       _scratchSwept = true;
       try {
-        db.execute("DELETE FROM media_part WHERE sha256 LIKE 'up:%'");
+        // A range on the key, never LIKE: LIKE reads every piece of every
+        // file (1.2 s and 500 MB for a 200 MB store, on the isolate that
+        // asked; a phone with a few GB of media stopped answering).
+        db.execute(
+            "DELETE FROM media_part WHERE sha256 >= 'up:' AND sha256 < 'up;'");
       } catch (_) {}
     }
     return HostedWriter._(this, db, _normExt(ext), originPubHex, tier, pin);

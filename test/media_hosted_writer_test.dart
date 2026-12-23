@@ -41,4 +41,25 @@ void main() {
     expect(w.finish(expectKey: _key(List.filled(1000, 2))), isNull);
     expect(archive.has(_key(List.filled(1000, 1))), isFalse);
   });
+
+  test('an upload cut off by a stop leaves nothing, and costs the next run no scan', () {
+    var archive = MediaArchive.forDirectory(dir.path);
+    final kept = Uint8List.fromList(List.generate(600000, (i) => i * 7 & 0xff));
+    final a = archive.beginHosted('jpg', originPubHex: '', tier: 0)!;
+    a.add(kept);
+    final key = a.finish()!;
+    // Cut off: pieces in, never finished.
+    final cut = archive.beginHosted('mp4', originPubHex: '', tier: 0)!;
+    cut.add(List.filled(300000, 9));
+    archive.close();
+
+    archive = MediaArchive.forDirectory(dir.path);
+    final w = archive.beginHosted('eml', originPubHex: '', tier: 0)!;
+    w.add(List.filled(300, 1));
+    expect(w.finish(), _key(List.filled(300, 1)));
+    // The file that was whole is untouched, and only it and the new one
+    // are held: the cut upload's pieces went.
+    expect(archive.get(key), kept);
+    expect(archive.has(_key(List.filled(300000, 9))), isFalse);
+  });
 }
