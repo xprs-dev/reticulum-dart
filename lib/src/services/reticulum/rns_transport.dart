@@ -222,6 +222,50 @@ class RnsTransport implements RnsInterfaceRegistry {
   int verifyBudgetShed = 0;
   int priVerifyBudgetShed = 0;
 
+  // Two kinds of announce have an allowance of their own, because losing one
+  // costs far more than freshness: a neighbour on the other end of a
+  // connection saying where it is, and the answer to a path request of ours.
+  // Towards a hub a node announces once an hour ([ownUplinkAnnounceGap]).
+  // After a restart of a hub its 70 clients all came back within minutes, the
+  // eight a window above were gone, and a client whose announce was shed
+  // stayed on a route from before that led nowhere (measured 2026-12-23:
+  // every answer to it lost, though it was connected).
+  //
+  // Each connection and each destination asked for has [_nearPerWindow], and
+  // all of them together [_nearInAll], so a peer lying about its hops or
+  // forging answers spends its own allowance, never the processor.
+  static const int _nearPerWindow = 16;
+  static const int _nearInAll = 96;
+  final Map<String, int> _near = {};
+  int _nearWindowStart = 0;
+  int _nearCount = 0;
+
+  bool _takeNearToken(RnsPacket p, String via) {
+    final String who;
+    if (p.hops == 0 && p.headerType == RnsHeaderType.header1) {
+      who = via;
+    } else if (p.context == RnsContext.pathResponse) {
+      final key = _hex(p.destHash);
+      if (!_asked.containsKey(key) && !_pathWaiters.containsKey(key)) {
+        return false;
+      }
+      who = key;
+    } else {
+      return false;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _nearWindowStart >= _annBudgetWindowMs) {
+      _nearWindowStart = nowMs;
+      _nearCount = 0;
+      _near.clear();
+    }
+    final n = _near[who] ?? 0;
+    if (n >= _nearPerWindow || _nearCount >= _nearInAll) return false;
+    _near[who] = n + 1;
+    _nearCount++;
+    return true;
+  }
+
   bool _takeVerifyToken({bool priority = false}) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (priority) {
@@ -1363,7 +1407,9 @@ class RnsTransport implements RnsInterfaceRegistry {
     // priority announces included. Exhausted budget = shed the packet; the
     // destination re-announces periodically, nothing is lost but freshness.
     final needsCrypto = !wouldTrustAnnounce(p, trusted);
-    if (needsCrypto && !_takeVerifyToken(priority: _isPriorityAnnounce(p))) {
+    if (needsCrypto &&
+        !_takeNearToken(p, viaArg) &&
+        !_takeVerifyToken(priority: _isPriorityAnnounce(p))) {
       return null;
     }
 
