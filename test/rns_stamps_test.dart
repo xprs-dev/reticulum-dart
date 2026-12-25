@@ -136,8 +136,8 @@ void main() {
   });
 
   group('stamped path requests', () {
-    test('70 clients of this hub share one stamp; each uplink and the LAN '
-        'have their own', () async {
+    test('70 clients of this hub share one stamp; each uplink has its '
+        'own; the LAN has a tag of its own and no stamp', () async {
       final clients = [for (var i = 0; i < 70; i++) _Sink('lanhub#$i')];
       final others = [
         _Sink('up1', uplink: true),
@@ -148,10 +148,10 @@ void main() {
       [...clients, ...others].forEach(t.addInterface);
       t.requestPath(Uint8List.fromList(List.generate(16, (i) => i * 3)));
       await t.pathRequestsSent;
-      expect(t.pathRequestStamps, 4);
+      expect(t.pathRequestStamps, 3);
       String tag(_Sink s) {
         final p = RnsPacket.parse(s.sent.single)!;
-        expect(RnsStamps.pathRequestStamped(p.data), isTrue);
+        expect(RnsStamps.pathRequestStamped(p.data), s.label != 'lan');
         return p.data.sublist(32, 48).join(',');
       }
 

@@ -924,7 +924,15 @@ class RnsTransport implements RnsInterfaceRegistry {
       }
     }
 
-    if (!RnsStamps.stampPathRequests) return emit(null);
+    // Only where a node may insist on it: a hub, and the clients of our own.
+    // The LAN and the radios carry our own overlay, which does not check, and
+    // a node there that asks on makes a request of its own: the stamp went
+    // nowhere, at 57,000 hashes each (a third of a phone's core, on battery,
+    // 2026-12-25).
+    if (!RnsStamps.stampPathRequests ||
+        !ifaces.any(_stampsMatterOn)) {
+      return emit(null);
+    }
     // Reticulum 1.6 stamps each request for its destination and tag; a
     // 1.6.2 hub drops one without. Found off the UI isolate (about 57,000
     // hashes); sent unstamped if none turns up, as the old form still
@@ -938,6 +946,11 @@ class RnsTransport implements RnsInterfaceRegistry {
     _stamping.add(sent);
     sent.whenComplete(() => _stamping.remove(sent));
   }
+
+  /// Whether path requests on [i] are stamped, and may be required to be: a
+  /// hub, the clients of our own; not the LAN or a radio.
+  static bool _stampsMatterOn(RnsInterface? i) =>
+      i == null || i.uplink || i.speedRank == 2;
 
   /// Stamps looked for since start: the dear part of asking for a path.
   int pathRequestStamps = 0;
@@ -955,7 +968,9 @@ class RnsTransport implements RnsInterfaceRegistry {
       // [+ 0xC1 0x00 + stamp(14)].
       final data = BytesBuilder();
       data.add(destHash);
-      data.add(transportId ?? Uint8List(16));
+      // On the LAN our own question carries no transport id, which tells it
+      // from one asked for somebody else (RnsLanInterface.isAskForAnother).
+      data.add((iface.label == 'lan' ? null : transportId) ?? Uint8List(16));
       data.add(tag);
       if (stamp != null) {
         data.add(const [RnsStamps.extMarker, 0x00]);
@@ -1278,6 +1293,7 @@ class RnsTransport implements RnsInterfaceRegistry {
         // a stamp worth the cost (Transport.inbound, path requests).
         if (p.data.length > 64) return null;
         if (RnsStamps.enforcePathRequests &&
+            _stampsMatterOn(_ifaceByLabel(viaArg)) &&
             !RnsStamps.pathRequestStamped(p.data)) {
           return null;
         }

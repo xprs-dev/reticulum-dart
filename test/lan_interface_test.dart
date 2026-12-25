@@ -106,4 +106,88 @@ void main() {
       expect(ring.contains(c), isTrue);
     });
   });
+
+  // What a phone in a pocket was sent thousands of a minute (2026-12-25).
+  group('a neighbour that forwards for nobody gets only what is for it', () {
+    Uint8List relayed({int context = 0}) {
+      final b = Uint8List(140)
+        ..[0] = (RnsHeaderType.header2 << 6) | RnsPacketType.announce
+        ..[34] = context;
+      return b;
+    }
+
+    test('a stranger\'s relayed announce goes to relays, our overlay\'s to all',
+        () {
+      expect(
+          RnsLanInterface.planTx(relayed(), peers: 3, ofOverlay: (_) => false),
+          LanTx.relaysOnly);
+      expect(
+          RnsLanInterface.planTx(relayed(), peers: 3, ofOverlay: (_) => true),
+          LanTx.unicastOnly);
+      expect(
+          RnsLanInterface.planTx(relayed(context: RnsContext.pathResponse),
+              peers: 3, ofOverlay: (_) => false),
+          LanTx.unicastOnly,
+          reason: 'the answer somebody waits for');
+    });
+
+    test('an address heard from one neighbour is sent to that one', () {
+      final o = LanOwners(max: 2);
+      Uint8List f(int h, int type, int dest, int at2, int at18) {
+        final b = Uint8List(40)..[0] = (h << 6) | (dest << 2) | type;
+        b.fillRange(2, 18, at2);
+        b.fillRange(18, 34, at18);
+        return b;
+      }
+
+      // B announced itself; a relay at .3 passed on destination 7.
+      o.heard(f(0, RnsPacketType.announce, 0, 5, 0), '10.0.0.2');
+      expect(o.ownerOf(f(0, RnsPacketType.linkRequest, 0, 5, 0)), '10.0.0.2');
+      expect(o.ownerOf(f(0, RnsPacketType.data, 0, 9, 0)), isNull,
+          reason: 'unknown: to all of them, as before');
+      o.heard(f(1, RnsPacketType.announce, 0, 6, 7), '10.0.0.3');
+      expect(o.ownerOf(f(1, RnsPacketType.data, 0, 6, 7)), '10.0.0.3',
+          reason: 'the next hop of a transported frame');
+      expect(o.ownerOf(f(0, RnsPacketType.data, 0, 5, 0)), isNull,
+          reason: 'bounded: the oldest went');
+      // A link: whoever sent on it is its other end.
+      o.heard(f(0, RnsPacketType.data, RnsDestType.link, 8, 0), '10.0.0.4');
+      expect(o.ownerOf(f(0, RnsPacketType.data, RnsDestType.link, 8, 0)),
+          '10.0.0.4');
+      o.heard(Uint8List(3), '10.0.0.5');
+      expect(o.ownerOf(Uint8List(3)), isNull);
+    });
+  });
+
+  test('on the LAN and the radios a path request is not stamped, and says '
+      'whether it is asked for somebody else', () async {
+    final sent = <String, List<Uint8List>>{'lan': [], 'ble5': [], 'hub': []};
+    final t = RnsTransport()
+      ..transportId = Uint8List.fromList(List.filled(16, 3));
+    t.addInterface(RnsFrameInterface('lan', (r) => sent['lan']!.add(r),
+        speedRank: 3));
+    t.addInterface(RnsFrameInterface('ble5', (r) => sent['ble5']!.add(r),
+        speedRank: 1));
+    t.requestPath(Uint8List.fromList(List.filled(16, 9)));
+    await t.pathRequestsSent;
+    expect(t.pathRequestStamps, 0);
+    expect(sent['lan'], hasLength(1));
+    expect(sent['ble5'], hasLength(1));
+    expect(RnsLanInterface.isAskForAnother(sent['lan']!.single), isFalse);
+    expect(
+        RnsLanInterface.planTx(sent['lan']!.single, peers: 0),
+        LanTx.broadcastAndUnicast);
+    // The same transport asking on for a client of its hub.
+    expect(RnsLanInterface.isAskForAnother(sent['ble5']!.single), isTrue,
+        reason: 'elsewhere it carries the id, as Reticulum does');
+    // A hub may insist on the stamp, so there it is still made.
+    t.addInterface(RnsFrameInterface('hub', (r) => sent['hub']!.add(r),
+        uplink: true));
+    t.pathRequestPace = Duration.zero;
+    t.requestPath(Uint8List.fromList(List.filled(16, 8)));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await t.pathRequestsSent;
+    expect(t.pathRequestStamps, 1);
+    expect(sent['hub'], hasLength(1));
+  });
 }
