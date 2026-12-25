@@ -477,6 +477,17 @@ class Ble5Bus {
     }
   }
 
+  /// Somebody exchanges packets live, in front of the screen: a packet stays
+  /// on the air while it is young instead of taking its turn in a window of
+  /// five seconds a minute. The host turns it off with the screen.
+  Future<void> setLive(bool on) async {
+    try {
+      await _method.invokeMethod('setLive', {'on': on});
+    } catch (e) {
+      onLog?.call('BLE5: setLive($on) failed: $e');
+    }
+  }
+
   Future<void> stopScan() async {
     // Stopping is a DECISION, not a failure: the caller stops the scan to give
     // the radio to a GATT session. Leaving _wantScan set meant this object's own
