@@ -6,7 +6,6 @@
 library;
 
 export 'src/ble5_bus.dart';
-export 'src/ble5_radio.dart';
 export 'src/ble_gatt_client.dart';
 export 'src/ble_gatt_server.dart';
 export 'src/ble_queue_service.dart';
