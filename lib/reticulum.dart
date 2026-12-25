@@ -36,6 +36,7 @@ export 'src/services/reticulum/rns_gateway_client.dart';
 
 // ── NOSTR identity & notes ──────────────────────────────────────────────
 export 'src/util/nostr_crypto.dart';
+export 'src/util/nostr_nip49.dart';
 export 'src/util/nostr_event.dart';
 export 'src/util/nostr_key_generator.dart';
 export 'src/util/nostr_nip19.dart';

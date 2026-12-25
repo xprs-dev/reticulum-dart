@@ -108,3 +108,7 @@ both maps — fits any request a node relays for others.
   go under both ids, large ones by `RnsRequestServer.pythonRequestIds`.
   Resources carry `requestId` / `isRequest` / `isResponse` and may
   `compress` (bz2); the receiver decompresses and takes metadata off.
+
+## NIP-49: a private key sealed under a password (2026-12-25)
+
+`Nip49` (`lib/src/util/nostr_nip49.dart`): `seal`, `open` with a list of passwords to try, `spend`. scrypt and XChaCha20-Poly1305, checked against the example of the NIP. Slow and 64 MB by design: call it off the isolate that serves people.
