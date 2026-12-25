@@ -8,7 +8,7 @@ BLE transport primitives.
 
 The goal is a single, reusable library so **different apps speak the same user
 and network protocols** — share one identity, exchange messages, replicate
-notes, move files, and reach peers over TCP/UDP/BLE — without re-implementing
+notes, move files, and reach peers over TCP/UDP — without re-implementing
 any of it.
 
 `reticulum` is a **plain Dart package**: Reticulum, NOSTR, LXMF, relay, DHT,
@@ -31,7 +31,7 @@ alongside.
 | **DHT** | `DhtNode`, `DhtCore`, `RoutingTable`, `ProviderRecord` | Kademlia-style provider records so peers can find who holds a given hash. |
 | **File sharing** | `FileNode`, `FileTransfer`, `FileManifest`, `MediaArchive`, `FileSource`/`CompositeFileSource`, serve quota/stats | Content-addressed (`file:<sha256>`) sharing: a local archive, a serve budget, and transfer over Reticulum Resources. |
 | **XPRS signatures** | `xprs_crypto` | Compact (48-byte) secp256k1 Schnorr signatures over the same npub key — small enough to ride a single APRS line. |
-| **BLE transport** | `RnsBleInterface`, parcel + reassembler here; `Ble5Radio`/bus, GATT client/server in `reticulum_ble` (Flutter) | Reticulum over Bluetooth LE: connectionless BLE5 broadcast for short frames and GATT for larger transfers. The app provides its own BLE service that drives these. |
+| **BLE transport** | frame types, parcel + reassembler here; the advert bus and GATT client/server in `reticulum_ble` (Flutter) | A shared Bluetooth LE advert bus and a GATT link for apps. Reticulum itself does not run over it. |
 
 A single barrel exports everything:
 
