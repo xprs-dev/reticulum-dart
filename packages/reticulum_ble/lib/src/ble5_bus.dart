@@ -140,6 +140,9 @@ class Ble5Bus {
   /// aired, so without this a device stays mute while reporting that it beacons.
   void Function(int status)? onAdvertFailed;
 
+  /// The advertising set runs (again): a refusal before it is history.
+  void Function()? onAdvertStarted;
+
   /// The Bluetooth stack under us came (back) up: Android restarted it after a
   /// crash, or the user switched it off and on. The native side has already
   /// rebuilt the advertising set and the scan; [restarts] is the count so far.
@@ -393,6 +396,9 @@ class Ble5Bus {
           _advertFailures++;
           _advertLastError = 'startAdvertisingSet status=${event['status']}';
           onAdvertFailed?.call((event['status'] as int?) ?? -1);
+          break;
+        case 'advertStarted':
+          onAdvertStarted?.call();
           break;
         case 'adapterRestarted':
           onAdapterRestarted?.call((event['restarts'] as int?) ?? 0);
