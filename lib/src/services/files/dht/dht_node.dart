@@ -108,6 +108,10 @@ class DhtNode {
   /// opposed to records we published about our own content.
   int replicasStored = 0;
 
+  /// Whether this node keeps records for others now; null is always. A phone
+  /// on battery says no: the asker stores with the next node.
+  bool Function()? keepsForOthers;
+
   /// How many provider records we have dropped because a fetch from that provider
   /// failed (dead-holder pruning) — the counterpart to contact eviction.
   int providersDemoted = 0;
@@ -147,7 +151,7 @@ class DhtNode {
         final r = req.records.first;
         // Anti-abuse: refuse over-cap STOREs BEFORE the signature verify so a
         // flood can't burn CPU/memory once we're full.
-        if (!_admitStore(r)) {
+        if (!(keepsForOthers?.call() ?? true) || !_admitStore(r)) {
           storesRejected++;
           return DhtMessage.storeOk(myPub, false);
         }

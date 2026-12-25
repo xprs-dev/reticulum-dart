@@ -80,5 +80,23 @@ void main() {
       expect(await store(10), isTrue);
       expect(node.storesRejected, 1);
     });
+
+    test('a node that keeps nothing for others now says no, then yes', () async {
+      final me = await RnsIdentity.generate();
+      final node =
+          DhtNode(identity: me, sendRpc: (_, __) async => null);
+      var keeps = false;
+      node.keepsForOthers = () => keeps;
+      final p = await RnsIdentity.generate();
+      Future<bool> store() async => (await node.handle(DhtMessage.store(
+              p.getPublicKey(),
+              await ProviderRecord.create(
+                  providerIdentity: p, sha256: _sha(1)))))
+          .ok;
+      expect(await store(), isFalse);
+      expect(node.storedKeys, 0);
+      keeps = true;
+      expect(await store(), isTrue);
+    });
   });
 }
