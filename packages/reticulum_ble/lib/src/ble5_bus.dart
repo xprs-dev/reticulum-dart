@@ -297,7 +297,9 @@ class Ble5Bus {
   /// ceiling is refused outright, and a caller that assumes success then
   /// reports beacons it never sent.
   Future<bool> advertiseFrame(String key, int subtype, Uint8List data,
-      {Duration ttl = const Duration(seconds: 35), bool prio = false}) async {
+      {Duration ttl = const Duration(seconds: 35),
+      bool prio = false,
+      bool mail = false}) async {
     try {
       final ok = await _method.invokeMethod<bool>('advertiseFrame', {
         'key': key,
@@ -306,6 +308,9 @@ class Ble5Bus {
         'ttlMs': ttl.inMilliseconds,
         // Traffic (a link handshake, a message) is aired ahead of presence.
         'prio': prio,
+        // What a person said, and its receipt: ahead of all other traffic,
+        // each with a turn of its own (Android's FrameTurns.kt).
+        'mail': mail,
       });
       if (ok == false) _advertFailures++;
       return ok ?? false;
