@@ -129,6 +129,10 @@ class Ble5Bus {
   int serverMtu = 23;
   bool clientLinkUp = false;
   void Function()? onGattDisconnected; // our client link dropped
+  /// The link [gattDisconnect] let go of is off the air. Always follows a
+  /// [gattDisconnect], one to four seconds later when there was a link, at
+  /// once when there was none. A connect made before it joins the dying link.
+  void Function()? onGattLinkGone;
   void Function(Uint8List data)? onGattData; // client received on FFF2 (receipts)
   void Function(String address, String callsign)? onGattDiscovered; // peer beacon
   void Function(String address, Uint8List data)? onGattServerData; // FFF1 write in
@@ -362,6 +366,9 @@ class Ble5Bus {
           clientLinkUp = false;
           clientMtu = 23;
           onGattDisconnected?.call();
+          break;
+        case 'linkGone':
+          onGattLinkGone?.call();
           break;
         case 'data':
           final d = bytes(event['data']);
