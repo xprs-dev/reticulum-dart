@@ -30,6 +30,7 @@ export 'src/services/reticulum/lxmf/lxmf_router.dart';
 export 'src/services/reticulum/lxmf/lxmf_propagation.dart';
 export 'src/services/reticulum/lxmf/lxmf_stamp.dart';
 export 'src/services/reticulum/nomad_node.dart';
+export 'src/services/reticulum/rns_channel.dart';
 export 'src/services/reticulum/rns_request.dart';
 export 'src/services/reticulum/rns_frame_interface.dart';
 export 'src/services/reticulum/rns_gateway_client.dart';

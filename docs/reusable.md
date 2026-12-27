@@ -34,6 +34,13 @@ Pieces worth reusing before writing new code. Keep this list current.
   (a `StallWatch` fed by each packet), so a lost request or answer ends in
   seconds while a large Resource keeps going up to `timeout`; the browser's
   `api` uses 20 s under a 5 min ceiling.
+- **`RnsChannel`** (`rns_channel.dart`): bytes both ways over a link, whole
+  and in order, for as long as it is open (RNS Channel and Buffer, checked
+  against Python). For a conversation or a stream of unknown length; a thing
+  of known size is a Resource. The client: `open()`, set
+  `client.channel!.onData`, then a `request` that starts the service; the
+  handler takes `server.channelOf(link)` before it answers. `settled(within)`
+  before closing the link, or the last words are lost.
 - **`RnsFrameInterface`** (`rns_frame_interface.dart`): one packet per frame
   over anything message-shaped (a WebSocket), no dart:io; `quiet: true` keeps
   the announce flood and everything sent "on all" off it.

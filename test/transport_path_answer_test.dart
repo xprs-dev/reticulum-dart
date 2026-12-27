@@ -82,6 +82,21 @@ void main() {
     expect(reply.transportId, hub);
     expect(t.pathAnswersServed, 1);
 
+    // Somebody else asking a moment later is answered too; the same one
+    // asking again is not, within the gap.
+    final other = _FakeIface('ws#2');
+    t.addInterface(other);
+    await t.ingest(
+        RnsPacket.parse(_pathRequest(
+            ann.destHash, Uint8List(16)..[0] = 2))!,
+        'ws#2');
+    expect(other.sent, hasLength(1));
+    await t.ingest(
+        RnsPacket.parse(_pathRequest(
+            ann.destHash, Uint8List(16)..[0] = 3))!,
+        'lan');
+    expect(lan.sent, hasLength(1));
+
     // The asker really learns a usable path from that answer.
     final askerIface = _FakeIface('lan');
     final asker = RnsTransport()..addInterface(askerIface);

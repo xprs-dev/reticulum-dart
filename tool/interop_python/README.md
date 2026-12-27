@@ -42,3 +42,12 @@ nothing on the connection; Python asks and has to get the path:
     dart run tool/interop_python/own_path.dart                   # DEST <hash>
 
 and type that hash into the first one.
+
+A channel (Buffer) both ways, 40 kB echoed and compared:
+
+    python3 -I tool/interop_python/channel_echo.py ref cfg2 server   # DEST <hash>
+    dart run tool/interop_python/channel_echo.dart client <hash>
+    dart run tool/interop_python/channel_echo.dart server            # DEST <hash>
+    python3 -I tool/interop_python/channel_echo.py ref cfg2 client <hash>
+
+2026-12-27: the same bytes back in both directions, nothing sent twice.

@@ -1634,7 +1634,7 @@ class RnsTransport implements RnsInterfaceRegistry {
   ///   - HEADER_2 addressed to us (transport_id==ours) -> forward toward the
   ///     destination's path next hop, and (for a LINKREQUEST) remember the link
   ///     so its reverse + data packets route back.
-  /// Per-destination gate on the answers above: a request storm must not turn
+  /// Gate on the answers above, per destination and asker: a storm must not turn
   /// into an answer storm on a slow bearer. Bounded so it cannot grow.
   final Map<String, int> _pathAnswerAt = {};
   static const int _pathAnswerGapMs = 5000;
@@ -1665,7 +1665,10 @@ class RnsTransport implements RnsInterfaceRegistry {
     final out = _ifaceByLabel(via);
     if (out == null) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final key = _hex(wanted);
+    // Per asker: one gate for all left the second client that asked for the
+    // same station within five seconds without an answer, so without a link
+    // (found 2026-12-27 with two logins in a row).
+    final key = '${_hex(wanted)}|$via';
     final last = _pathAnswerAt[key];
     if (last != null && nowMs - last < _pathAnswerGapMs) return;
     if (_pathAnswerAt.length >= _maxPathAnswerGates) {
@@ -1817,7 +1820,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final w in waiters.entries) {
       if (nowMs - w.value > _discoverWaitMs) continue;
-      _pathAnswerAt.remove(key); // each asker gets its answer
+      _pathAnswerAt.remove('$key|${w.key}'); // each asker gets its answer
       _answerPathRequestForOthers(e.destHash, w.key);
     }
   }

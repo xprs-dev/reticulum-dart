@@ -21,6 +21,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'lxmf/lxmf_msgpack.dart';
+import 'rns_channel.dart';
 import 'rns_crypto.dart';
 import 'rns_identity.dart';
 import 'rns_link.dart';
@@ -57,6 +58,10 @@ class _LinkPipe {
       [];
   int lastMs = DateTime.now().millisecondsSinceEpoch;
 
+  /// The channel of this link, once somebody opened it.
+  RnsChannel? channel;
+  RnsChannel openChannel() => channel ??= RnsChannel(link, send);
+
   /// Send [payload] as one packet of [context] when it fits, else as a
   /// Resource flagged as a request or a response for [requestId] (Reticulum
   /// accepts only such a Resource for a request or its answer). Returns the
@@ -91,7 +96,15 @@ class _LinkPipe {
 
   void handle(RnsPacket p) {
     lastMs = DateTime.now().millisecondsSinceEpoch;
+    if (p.packetType == RnsPacketType.proof && p.context == RnsContext.none) {
+      final c = channel;
+      if (c != null) unawaited(c.handleProof(p));
+      return;
+    }
     switch (p.context) {
+      case RnsContext.channel:
+        channel?.handleData(p);
+        break;
       case RnsContext.resourceReq:
         final tx = _tx;
         if (tx != null) {
@@ -165,6 +178,53 @@ class RnsRequestServer {
 
   int get openLinks => _links.length;
 
+  /// The channel of [link], one of ours: a handler that starts a conversation
+  /// takes it before it answers, so the first bytes after the answer have
+  /// somewhere to go. It is closed with the link. Null when the link is gone.
+  ///
+  /// The other end sends a keepalive every two minutes; after [silence]
+  /// without any packet the link is over, or what the channel holds open
+  /// would outlive a computer that was switched off.
+  RnsChannel? channelOf(RnsLink link, {Duration silence = const Duration(minutes: 5)}) {
+    final id = _hex(link.linkId!);
+    final s = _links[id];
+    if (s == null) return null;
+    final had = s.pipe.channel;
+    if (had != null) return had;
+    final c = s.pipe.openChannel();
+    void due() {
+      if (!identical(_links[id], s)) return;
+      final left = silence.inMilliseconds -
+          (DateTime.now().millisecondsSinceEpoch - s.pipe.lastMs);
+      if (left <= 0) {
+        closeLink(link);
+      } else {
+        s.silence = Timer(Duration(milliseconds: left), due);
+      }
+    }
+
+    s.silence = Timer(silence, due);
+    return c;
+  }
+
+  /// Close [link] and tell the other end.
+  void closeLink(RnsLink link) {
+    final s = _links[_hex(link.linkId!)];
+    if (s == null) return;
+    send(link
+        .encrypt(Uint8List.fromList(link.linkId!),
+            context: RnsContext.linkClose)
+        .pack());
+    _drop(_hex(link.linkId!));
+  }
+
+  void _drop(String id) {
+    final s = _links.remove(id);
+    if (s == null) return;
+    s.silence?.cancel();
+    s.pipe.channel?.close();
+  }
+
   Future<bool> handlePacket(RnsPacket p, {int arrivalHwMtu = kRnsMtu}) async {
     if (p.packetType == RnsPacketType.linkRequest &&
         RnsCrypto.constantTimeEquals(p.destHash, destHash)) {
@@ -179,7 +239,13 @@ class RnsRequestServer {
       return true;
     }
     if (p.context == RnsContext.linkClose) {
-      _links.remove(_hex(p.destHash));
+      // Only the other end can encrypt the id of the link under its key.
+      try {
+        if (!_eqBytes(s.link.decrypt(p), s.link.linkId!)) return true;
+      } catch (_) {
+        return true;
+      }
+      _drop(_hex(p.destHash));
       return true;
     }
     if (p.context == RnsContext.keepalive) {
@@ -245,7 +311,9 @@ class RnsRequestServer {
 
   void _sweep() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    _links.removeWhere((_, s) => now - s.pipe.lastMs > idle.inMilliseconds);
+    for (final e in _links.entries.toList()) {
+      if (now - e.value.pipe.lastMs > idle.inMilliseconds) _drop(e.key);
+    }
   }
 
   /// Answer a large response with Reticulum's request id. A Python client
@@ -300,6 +368,7 @@ class _ServerLink {
   final RnsLink link;
   late _LinkPipe pipe;
   Uint8List? proof;
+  Timer? silence;
 }
 
 /// One link to a request server, any number of requests over it.
@@ -387,6 +456,11 @@ class RnsRequestClient {
     }
     return ok;
   }
+
+  /// The channel of the open link (RNS Channel): bytes both ways, whole and
+  /// in order. Asked for by a request first, so the server has it too. Closed
+  /// with the link; null while there is none.
+  RnsChannel? get channel => isOpen ? _pipe?.openChannel() : null;
 
   /// Tell the server who we are (Reticulum's link identify): opens the link
   /// first. A request handler that serves per identity (LXMF's `/get`)
@@ -492,8 +566,10 @@ class RnsRequestClient {
     if (notify && l != null && isOpen) {
       send(l.encrypt(Uint8List.fromList(l.linkId!), context: RnsContext.linkClose).pack());
     }
+    final ch = _pipe?.channel;
     _link = null;
     _pipe = null;
+    ch?.close();
     for (final c in _pending.values) {
       if (!c.isCompleted) c.complete(null);
     }
