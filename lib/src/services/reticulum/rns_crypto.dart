@@ -330,7 +330,27 @@ class _CryptoWorker {
   /// you whether to shed harder or announce less. Read by the host's perf log.
   final Map<String, int> _opCounts = {};
 
+  // Bench only: who asked for each operation, printed once a minute.
+  final Map<String, int> _who = {};
+  void _benchWho(String op) {
+    final own = <String>[];
+    for (final l in StackTrace.current.toString().split('\n')) {
+      if (l.contains('dart:') || l.contains('rns_crypto.dart') || !l.startsWith('#')) continue;
+      final m = RegExp(r'^#\d+\s+(.*?) \((?:.*/)?([^/]+?):(\d+)').firstMatch(l);
+      own.add(m == null ? l : '${m[1]}@${m[2]}:${m[3]}');
+      if (own.length == 7) break;
+    }
+    final k = '$op ${own.join(' < ')}';
+    _who[k] = (_who[k] ?? 0) + 1;
+  }
+
   Map<String, int> drainStats() {
+    final l = _who.entries.toList()..sort((a, b) => b.value - a.value);
+    for (final e in l.take(40)) {
+      // ignore: avoid_print
+      print('WHO ${e.value} ${e.key}');
+    }
+    _who.clear();
     final out = Map<String, int>.from(_opCounts);
     _opCounts.clear();
     if (shed > 0) {
@@ -356,6 +376,7 @@ class _CryptoWorker {
       return null;
     }
     _opCounts[op.name] = (_opCounts[op.name] ?? 0) + 1;
+    _benchWho(op.name);
     if (_toWorker == null) {
       _starting ??= _spawn();
       try {
