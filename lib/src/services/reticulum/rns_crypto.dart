@@ -13,6 +13,7 @@
  * SHA-256/HMAC from `crypto`, AES from `pointycastle`.
  */
 import 'dart:async';
+import 'dart:convert' show ChunkedConversionSink;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -41,6 +42,20 @@ class RnsCrypto {
   /// SHA-256 of [data] (RNS `full_hash`).
   static Uint8List fullHash(List<int> data) =>
       Uint8List.fromList(crypto.sha256.convert(data).bytes);
+
+  /// SHA-256 over [parts] one after another. Not `[...a, ...b]`: that makes
+  /// a list of boxed-size entries, eight bytes for each byte of a segment,
+  /// only to be hashed and thrown away.
+  static Uint8List fullHashOf(List<List<int>> parts) {
+    late crypto.Digest d;
+    final s = crypto.sha256.startChunkedConversion(
+        ChunkedConversionSink<crypto.Digest>.withCallback((l) => d = l.single));
+    for (final p in parts) {
+      s.add(p);
+    }
+    s.close();
+    return Uint8List.fromList(d.bytes);
+  }
 
   /// First 16 bytes of SHA-256 (RNS `truncated_hash`).
   static Uint8List truncatedHash(List<int> data) =>

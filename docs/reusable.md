@@ -119,3 +119,11 @@ both maps — fits any request a node relays for others.
 ## NIP-49: a private key sealed under a password (2026-12-25)
 
 `Nip49` (`lib/src/util/nostr_nip49.dart`): `seal`, `open` with a list of passwords to try, `spend`. scrypt and XChaCha20-Poly1305, checked against the example of the NIP. Slow and 64 MB by design: call it off the isolate that serves people.
+
+## Direct lanes (2026-12-27)
+
+`lib/src/services/reticulum/direct_lanes.dart`: two devices that meet through
+a hub get a private pipe (WebRTC data channel, our copy of `webrtc_dart` in
+`third_party/`, see its CHANGES.md). It is an `RnsInterface` of speed 4; the
+host adds it to its transport on `onUp` and removes it on `onDown`.
+`test/direct_lanes_test.dart` shows the whole wiring in one page.

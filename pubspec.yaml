@@ -23,6 +23,8 @@ dependencies:
   file: ^7.0.0              # injectable filesystem (lib/src/util/file_system.dart): disk natively, the host's tree on web
   web_socket_channel: ^2.4.0 # wss:// NOSTR relays (native + web)
   archive: ^3.6.1           # BLE parcel (de)compression
+  webrtc_dart:              # direct lanes between two devices; our copy, see its CHANGES.md
+    path: third_party/webrtc_dart
 
 dev_dependencies:
   test: ^1.25.0

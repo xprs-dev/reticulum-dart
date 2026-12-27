@@ -18,18 +18,29 @@ const int kHdlcEscMask = 0x20;
 
 /// Wrap a raw packet for the wire: FLAG + escaped(payload) + FLAG.
 Uint8List hdlcFrame(Uint8List payload) {
-  final out = BytesBuilder();
-  out.addByte(kHdlcFlag);
-  for (final b in payload) {
-    if (b == kHdlcEsc || b == kHdlcFlag) {
-      out.addByte(kHdlcEsc);
-      out.addByte(b ^ kHdlcEscMask);
-    } else {
-      out.addByte(b);
+  var extra = 0;
+  for (var i = 0; i < payload.length; i++) {
+    final b = payload[i];
+    if (b == kHdlcEsc || b == kHdlcFlag) extra++;
+  }
+  final out = Uint8List(payload.length + extra + 2);
+  out[0] = kHdlcFlag;
+  if (extra == 0) {
+    out.setRange(1, 1 + payload.length, payload);
+  } else {
+    var o = 1;
+    for (var i = 0; i < payload.length; i++) {
+      final b = payload[i];
+      if (b == kHdlcEsc || b == kHdlcFlag) {
+        out[o++] = kHdlcEsc;
+        out[o++] = b ^ kHdlcEscMask;
+      } else {
+        out[o++] = b;
+      }
     }
   }
-  out.addByte(kHdlcFlag);
-  return out.toBytes();
+  out[out.length - 1] = kHdlcFlag;
+  return out;
 }
 
 /// Incremental HDLC deframer. Feed it bytes; it returns any completed frames.
@@ -43,10 +54,14 @@ class RnsHdlcDeframer {
   // survives HDLC byte-stuffing (worst case ~2x) on the wire.
   RnsHdlcDeframer({this.maxFrameBytes = 2 * kRnsLinkMtuMax});
 
-  /// Consume [chunk]; return zero or more complete, de-escaped frames.
+  /// Consume [chunk]; return zero or more complete, de-escaped frames. What
+  /// lies between two special bytes is copied in one piece.
   List<Uint8List> feed(List<int> chunk) {
     final frames = <Uint8List>[];
-    for (final byte in chunk) {
+    final c = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+    var i = 0;
+    while (i < c.length) {
+      final byte = c[i];
       if (byte == kHdlcFlag) {
         if (_inFrame && _buf.length > 0) {
           frames.add(_buf.toBytes());
@@ -54,22 +69,33 @@ class RnsHdlcDeframer {
         _buf.clear();
         _inFrame = true;
         _escaping = false;
-      } else if (_inFrame) {
-        if (_buf.length >= maxFrameBytes) {
-          // Overlong frame: abandon it and resync on the next FLAG.
-          _inFrame = false;
-          _escaping = false;
-          _buf.clear();
-          continue;
+        i++;
+        continue;
+      }
+      if (!_inFrame) {
+        i++;
+        continue;
+      }
+      if (_escaping) {
+        _buf.addByte(byte ^ kHdlcEscMask);
+        _escaping = false;
+        i++;
+      } else if (byte == kHdlcEsc) {
+        _escaping = true;
+        i++;
+      } else {
+        var e = i + 1;
+        while (e < c.length && c[e] != kHdlcFlag && c[e] != kHdlcEsc) {
+          e++;
         }
-        if (_escaping) {
-          _buf.addByte(byte ^ kHdlcEscMask);
-          _escaping = false;
-        } else if (byte == kHdlcEsc) {
-          _escaping = true;
-        } else {
-          _buf.addByte(byte);
-        }
+        _buf.add(Uint8List.sublistView(c, i, e));
+        i = e;
+      }
+      if (_buf.length > maxFrameBytes) {
+        // Overlong frame: abandon it and resync on the next FLAG.
+        _inFrame = false;
+        _escaping = false;
+        _buf.clear();
       }
     }
     return frames;
