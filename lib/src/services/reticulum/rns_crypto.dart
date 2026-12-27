@@ -335,7 +335,7 @@ class _CryptoWorker {
   void _benchWho(String op) {
     final own = <String>[];
     for (final l in StackTrace.current.toString().split('\n')) {
-      if (l.contains('dart:') || l.contains('rns_crypto.dart') || !l.startsWith('#')) continue;
+      if (l.contains('(dart:') || l.contains('rns_crypto.dart') || !l.startsWith('#')) continue;
       final m = RegExp(r'^#\d+\s+(.*?) \((?:.*/)?([^/]+?):(\d+)').firstMatch(l);
       own.add(m == null ? l : '${m[1]}@${m[2]}:${m[3]}');
       if (own.length == 7) break;
