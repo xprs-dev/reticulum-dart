@@ -543,9 +543,14 @@ class RnsTransport implements RnsInterfaceRegistry {
   // established on, so its DATA/parts must go out ONLY there — broadcasting link
   // traffic on every interface multiplies our uplink load (e.g. 5 hubs => 5x),
   // which on a phone saturates the uplink and stalls a large Resource transfer.
+  //
+  // In the order of last use, either way; the one silent longest goes when it
+  // is full. It took the first noted, and on a busy hub (8 link requests a
+  // second) that was a link still in use: a login that waited 6 s for its
+  // answer never got it, because a quiet client is sent nothing "on all"
+  // (hub1, 2026-12-27).
   final Map<String, String> _linkIface = {};
-  final List<String> _linkIfaceOrder = [];
-  static const int _maxLinkIface = 512;
+  static int maxLinkIface = 4096;
 
   /// Record that link [linkId] is reachable on interface [via] (called for every
   /// inbound link-addressed packet).
@@ -556,21 +561,17 @@ class RnsTransport implements RnsInterfaceRegistry {
 
   void noteLinkIface(Uint8List linkId, String via) {
     final k = _hex(linkId);
-    final cur = _linkIface[k];
-    if (cur == via) return;
+    final cur = _linkIface.remove(k);
     // A link's setup packets (LRPROOF/LRRTT) can arrive on MORE than one
     // interface — the request went out on all of them, so the peer may answer on
     // each. Keep the FASTEST interface, not merely the last one seen: otherwise a
     // slow/flaky hub copy arriving after the good LAN copy would flip subsequent
     // link DATA (GET_FILE, resource) onto the hub and the transfer would stall.
-    if (cur != null && _speedRank(cur) > _speedRank(via)) return;
-    if (cur == null) {
-      _linkIfaceOrder.add(k);
-      if (_linkIfaceOrder.length > _maxLinkIface) {
-        _linkIface.remove(_linkIfaceOrder.removeAt(0));
-      }
+    final keep = cur != null && cur != via && _speedRank(cur) > _speedRank(via);
+    if (cur == null && _linkIface.length >= maxLinkIface) {
+      _linkIface.remove(_linkIface.keys.first);
     }
-    _linkIface[k] = via;
+    _linkIface[k] = keep ? cur : via;
   }
 
   /// Send a locally-produced packet, routing LINK-addressed traffic on the single
@@ -582,8 +583,10 @@ class RnsTransport implements RnsInterfaceRegistry {
     if (p != null) {
       // Established link traffic: stick to the interface that link flows on.
       if (p.destType == RnsDestType.link) {
-        final label = _linkIface[_hex(p.destHash)];
+        final k = _hex(p.destHash);
+        final label = _linkIface.remove(k);
         if (label != null) {
+          _linkIface[k] = label; // used just now
           final iface = _ifaceByLabel(label);
           if (iface != null) {
             iface.send(raw);
