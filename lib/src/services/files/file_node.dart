@@ -254,6 +254,13 @@ class FileTransferNode {
   /// answers on our direct link, so the DHT/file links below become routable.
   final void Function(Uint8List destHash)? requestPath;
 
+  /// The route to [destHash] did not carry a link: the host forgets it and
+  /// asks for another (RnsTransport.pathFailed). Without this a wrong route
+  /// stayed: a phone took a seeder for a neighbour on its LAN and tried
+  /// that for ever, with the hub it is reached through connected
+  /// (2026-12-27).
+  final void Function(Uint8List destHash)? pathFailed;
+
   /// Called when we serve a file's manifest to another node (one download by a
   /// peer), with the 32-byte file hash and the requester key (the link id).
   /// Drives the per-file download metric and per-folder unique-leecher count.
@@ -282,6 +289,7 @@ class FileTransferNode {
     this.hasPathForDest,
     this.awaitPathForDest,
     this.requestPath,
+    this.pathFailed,
     this.onLinkOpened,
     this.nextHopMtuForDest,
     this.onServed,
@@ -1166,6 +1174,9 @@ class FileTransferNode {
     return bytes;
   }
 
+  /// How long a holder has to answer the link request.
+  static Duration linkWithin = const Duration(seconds: 15);
+
   /// After how many silences of 4 s in a row, with a request out, a link is
   /// taken for lost.
   static int linkQuiet = 3;
@@ -1223,14 +1234,15 @@ class FileTransferNode {
       }
     });
 
+    var up = false;
     try {
-      final ok = await ready.future.timeout(const Duration(seconds: 30));
-      if (!ok) {
-        _closePiecePeer(entry);
-        return null;
-      }
+      up = await ready.future.timeout(linkWithin);
     } on TimeoutException {
+      // said below
+    }
+    if (!up) {
       _closePiecePeer(entry);
+      pathFailed?.call(link.destHash);
       return null;
     }
 

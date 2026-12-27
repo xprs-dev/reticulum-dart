@@ -256,6 +256,23 @@ void main() {
     expect(got, isNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a route that carries no link is reported, so another is looked for',
+      () async {
+    FileTransferNode.linkWithin = const Duration(milliseconds: 200);
+    addTearDown(
+        () => FileTransferNode.linkWithin = const Duration(seconds: 15));
+    final failed = <Uint8List>[];
+    final holder = await RnsIdentity.generate();
+    final node = FileTransferNode(
+        identity: await RnsIdentity.generate(),
+        source: const EmptyFileSource(),
+        send: (_) {}, // into nothing
+        pathFailed: failed.add);
+    expect(await node.readRange(holder, Uint8List(32), 0, 10), isNull);
+    expect(failed.single,
+        RnsDestination.hash(holder, kFilesApp, kFilesAspects));
+  });
+
   test('writes each verified piece out and keeps none (a file too big to '
       'hold), and a resume asks only for what is missing', () async {
     final file = _bytes(512 * 1024, seed: 17); // 8 pieces
