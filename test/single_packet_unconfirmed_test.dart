@@ -146,4 +146,101 @@ void main() {
     );
     expect(got, 0, reason: 'a proven delivery leaves nothing held');
   });
+
+  group('the proof of a single packet', () {
+    late List<LxmfMessage> proved;
+
+    /// What the radio carries: A's single packets reach B as Reticulum
+    /// packets, by way of a transport node when [hop] is given.
+    void carry({Uint8List? hop}) {
+      proved = [];
+      loopA.router
+        ..onProved = proved.add
+        ..sendDataTo = ((dest, data) {
+          datagrams.add(data);
+          loopB.deliver(RnsPacket(
+            destHash: dest,
+            data: data,
+            headerType: hop == null
+                ? RnsHeaderType.header1
+                : RnsHeaderType.header2,
+            transportType: hop == null
+                ? RnsTransportType.broadcast
+                : RnsTransportType.transport,
+            destType: RnsDestType.single,
+            transportId: hop,
+          ).pack());
+        });
+    }
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 300));
+
+    test('is told to the owner after deliver answered', () async {
+      carry();
+      final m = await note('here');
+      expect(await loopA.router.deliver(m), LxmfDelivery.sentUnconfirmed);
+      await settle();
+      expect(received, hasLength(1));
+      expect(proved.single.hash, m.hash);
+      expect(loopA.router.singlePacketsProved, 1);
+      // Nothing is held for a pull any more.
+      expect(
+          await loopB.router.pullFrom(loopA.router.propagationDestHash,
+              timeout: const Duration(seconds: 10)),
+          0);
+    });
+
+    test('also when a transport node carried the packet', () async {
+      carry(hop: Uint8List.fromList(List.filled(16, 7)));
+      await loopA.router.deliver(await note('through a node'));
+      await settle();
+      expect(proved, hasLength(1));
+    });
+
+    test('is waited for when the caller asks', () async {
+      carry();
+      expect(
+          await loopA.router.deliver(await note('and now?'),
+              proofWithin: const Duration(seconds: 5)),
+          LxmfDelivery.confirmed);
+    });
+
+    test('never came: unconfirmed after the wait', () async {
+      expect(
+          await loopA.router.deliver(await note('nobody there'),
+              proofWithin: const Duration(milliseconds: 200)),
+          LxmfDelivery.sentUnconfirmed);
+    });
+
+    test('by somebody else proves nothing', () async {
+      final stranger = await RnsIdentity.generate();
+      proved = [];
+      loopA.router
+        ..onProved = proved.add
+        ..sendDataTo = ((dest, data) async {
+          final p = RnsPacket(
+              destHash: dest, data: data, destType: RnsDestType.single);
+          loopA.deliver((await lxmfSinglePacketProof(stranger, p)).pack());
+        });
+      await loopA.router.deliver(await note('for B only'));
+      await settle();
+      expect(proved, isEmpty);
+      expect(loopA.router.singlePacketsProved, 0);
+    });
+
+    test('one proof settles every copy of the same message', () async {
+      carry();
+      final m = await note('twice');
+      final swallow = loopA.router.sendDataTo;
+      loopA.router.sendDataTo = (d, c) {}; // the first one is lost
+      final first = loopA.router
+          .deliver(m, proofWithin: const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      loopA.router.sendDataTo = swallow;
+      await loopA.router.deliver(m);
+      expect(await first, LxmfDelivery.confirmed);
+      expect(proved, hasLength(1));
+    });
+  });
 }

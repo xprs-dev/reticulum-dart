@@ -88,6 +88,15 @@ class _LxOut {
   _LxOut(this.link, this.packed, this.done);
 }
 
+/// A single packet that left and that its recipient has not proved yet.
+class _Unproved {
+  final LxmfMessage message;
+  final RnsIdentity to;
+  final Uint8List hash; // the packet's full hash: what the proof signs
+  final Completer<bool> proved = Completer<bool>();
+  _Unproved(this.message, this.to, this.hash);
+}
+
 class LxmfRouter {
   final RnsIdentity identity;
   final void Function(Uint8List raw) send;
@@ -153,6 +162,21 @@ class LxmfRouter {
   /// signed inside the field), LXMF-layer source verification is redundant and
   /// must not block delivery on asymmetric/quiet hubs. Default: drop.
   final bool Function(LxmfMessage message)? acceptUnverified;
+
+  /// A message sent as one packet was proved by its recipient (Reticulum's
+  /// proof, [lxmfSinglePacketProof]): it arrived, and the owner stops sending
+  /// it again. Called whenever the proof comes, also long after [deliver]
+  /// answered [LxmfDelivery.sentUnconfirmed].
+  void Function(LxmfMessage message)? onProved;
+
+  /// Single packets not proved yet, by the address their proof comes to (the
+  /// first 16 bytes of the packet's hash). Bounded; the oldest goes first,
+  /// and a proof for one no longer here is ignored.
+  final Map<String, _Unproved> _unproved = {};
+  static const int unprovedCap = 256;
+
+  /// Single packets whose proof came, for status.
+  int singlePacketsProved = 0;
 
   /// Connectionless single packets to our delivery destination that opened —
   /// the packet-lane file chunks arrive this way.
@@ -295,6 +319,10 @@ class LxmfRouter {
         log?.call('lxmf: single packet to our delivery dest did not open ($e)');
       }
     }
+    if (p.packetType == RnsPacketType.proof &&
+        p.destType == RnsDestType.single) {
+      return _onSingleProof(p);
+    }
     if (p.packetType == RnsPacketType.linkRequest &&
         RnsCrypto.constantTimeEquals(p.destHash, deliveryDestHash)) {
       await _accept(p);
@@ -341,6 +369,37 @@ class LxmfRouter {
     return false;
   }
 
+  /// The proof of a single packet of ours, or false when it is not one.
+  /// Reticulum writes the signature alone, or the hash and the signature.
+  Future<bool> _onSingleProof(RnsPacket p) async {
+    final w = _unproved[_hex(p.destHash)];
+    if (w == null) return false;
+    final d = p.data;
+    final Uint8List sig;
+    if (d.length == 64) {
+      sig = d;
+    } else if (d.length == 96 &&
+        RnsCrypto.constantTimeEquals(
+            Uint8List.sublistView(d, 0, 32), w.hash)) {
+      sig = Uint8List.sublistView(d, 32);
+    } else {
+      return true;
+    }
+    if (!await w.to.validate(sig, w.hash) || w.proved.isCompleted) return true;
+    singlePacketsProved++;
+    // The same message may have left more than once, each time as another
+    // packet: one proof settles them all.
+    final id = _hex(w.message.hash);
+    _unproved.removeWhere((_, o) {
+      if (_hex(o.message.hash) != id) return false;
+      if (!o.proved.isCompleted) o.proved.complete(true);
+      return true;
+    });
+    _removeFromRelay(w.message);
+    onProved?.call(w.message);
+    return true;
+  }
+
   /// Send [message] to its destination over a Reticulum link. Returns true once
   /// it's been delivered to the link (packet) or proven (resource).
   /// True only for [LxmfDelivery.confirmed]. An unconfirmed single-packet send
@@ -362,6 +421,11 @@ class LxmfRouter {
     /// peer of a route it was using fine (144 datagrams refused for want of
     /// a path that existed between the drops).
     bool dropPathOnFailure = true,
+
+    /// How long to wait for the recipient's proof of a single packet before
+    /// answering [LxmfDelivery.sentUnconfirmed]. Zero does not wait: the
+    /// proof is then told by [onProved] only.
+    Duration proofWithin = Duration.zero,
   }) async {
     // Hold the message for relay IMMEDIATELY (not only after a ~30s direct-push
     // timeout): a recipient with an unreachable/asymmetric inbound can then PULL
@@ -401,14 +465,12 @@ class LxmfRouter {
     // LOCAL interface (Bluetooth): send it as a single encrypted packet and
     // skip the handshake entirely.
     //
-    // NOTHING ACKNOWLEDGES THIS. The packet is handed to the radio and that is
-    // the end of what we know, so this reports sentUnconfirmed and the held
-    // copy stays. It used to report success, which meant a lost packet was
-    // recorded as delivered and retried zero times — measured on two phones,
-    // where a reply simply never arrived and neither end could tell.
-    // docs/XPRS.md section 13.7.1 is the protocol-level answer (an automatic
-    // receipt from a peer you have exchanged with); until a receipt exists,
-    // the honest report is "sent, unconfirmed".
+    // Handing it to the radio says nothing about arrival, so this reports
+    // sentUnconfirmed and the held copy stays. It used to report success,
+    // which meant a lost packet was recorded as delivered and retried zero
+    // times — measured on two phones, where a reply simply never arrived and
+    // neither end could tell. What does say it is the recipient's proof
+    // ([_onSingleProof]), which comes a moment later or not at all.
     final local = pathIsLocal?.call(message.destinationHash) ?? false;
     // Bound by what the medium actually carries, not by a guess.
     final oneFrame = mtuForDest?.call(message.destinationHash) ?? _oppMax;
@@ -422,9 +484,28 @@ class LxmfRouter {
         final ct = await rid.encrypt(standard
             ? Uint8List.sublistView(message.packed, message.destinationHash.length)
             : message.packed);
+        final hash = RnsPacket(
+          destHash: message.destinationHash,
+          data: ct,
+          headerType: RnsHeaderType.header1,
+          transportType: RnsTransportType.broadcast,
+          destType: RnsDestType.single,
+          packetType: RnsPacketType.data,
+          context: RnsContext.none,
+        ).packetHash();
+        final waiting = _Unproved(message, rid, hash);
+        while (_unproved.length >= unprovedCap) {
+          _unproved.remove(_unproved.keys.first);
+        }
+        _unproved[_hex(Uint8List.sublistView(hash, 0, 16))] = waiting;
         sendDataTo!.call(message.destinationHash, ct);
         log?.call('lxmf: ${message.packed.length}B sent as one packet '
-            '(local path — no link, unacknowledged)');
+            '(local path — no link)');
+        if (proofWithin > Duration.zero &&
+            await waiting.proved.future
+                .timeout(proofWithin, onTimeout: () => false)) {
+          return LxmfDelivery.confirmed;
+        }
         return LxmfDelivery.sentUnconfirmed;
       } catch (e) {
         log?.call('lxmf: single-packet send failed ($e) — falling back to a link');

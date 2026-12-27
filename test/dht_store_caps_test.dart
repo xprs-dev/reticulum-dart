@@ -86,7 +86,7 @@ void main() {
       final node =
           DhtNode(identity: me, sendRpc: (_, __) async => null);
       var keeps = false;
-      node.keepsForOthers = () => keeps;
+      node.takesPart = () => keeps;
       final p = await RnsIdentity.generate();
       Future<bool> store() async => (await node.handle(DhtMessage.store(
               p.getPublicKey(),
