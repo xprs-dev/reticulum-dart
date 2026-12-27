@@ -316,7 +316,7 @@ class RnsTransport implements RnsInterfaceRegistry {
   // link bridges (created when we forward a LINKREQUEST). Lets us route every
   // subsequent link-addressed packet (proof, link data, resource) both ways.
   final Map<String, _LinkRoute> _linkTable = {};
-  static const int _maxLinkRoutes = 4096;
+  static int maxLinkRoutes = 4096;
   static const int _linkRouteTtlMs = 3600 * 1000; // 1h idle
 
   // ── Passive (leaf) mode under CPU pressure ───────────────────────────────
@@ -1916,13 +1916,34 @@ class RnsTransport implements RnsInterfaceRegistry {
     return null;
   }
 
+  /// Room for one more link: those silent for [_linkRouteTtlMs] go, and when
+  /// the table is still full, the eighth of it that has been silent longest.
+  /// Never by age: the oldest link of a busy hub is a transfer still running,
+  /// and dropping it stopped every large download after half a minute
+  /// (hub1, 2026-12-27).
   void _pruneLinkRoutes() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    _linkTable.removeWhere((_, r) => now - r.lastMs > _linkRouteTtlMs);
-    while (_linkTable.length >= _maxLinkRoutes) {
-      _linkTable.remove(_linkTable.keys.first);
+    if (_linkTable.length < maxLinkRoutes && now - _linkPrunedMs < 60000) {
+      return;
     }
+    _linkPrunedMs = now;
+    _linkTable.removeWhere((_, r) => now - r.lastMs > _linkRouteTtlMs);
+    if (_linkTable.length < maxLinkRoutes) return;
+    final byIdle = _linkTable.entries.toList()
+      ..sort((a, b) => a.value.lastMs.compareTo(b.value.lastMs));
+    final drop = max(_linkTable.length - maxLinkRoutes + 1, maxLinkRoutes >> 3);
+    for (final e in byIdle.take(drop)) {
+      _linkTable.remove(e.key);
+    }
+    linkRoutesDropped += drop;
   }
+
+  int _linkPrunedMs = 0;
+
+  /// Links bridged now, and how many were dropped for room: a hub that keeps
+  /// dropping is too small for its traffic.
+  int get linkRoutes => _linkTable.length;
+  int linkRoutesDropped = 0;
 
   static bool _eq(Uint8List a, Uint8List b) {
     if (a.length != b.length) return false;

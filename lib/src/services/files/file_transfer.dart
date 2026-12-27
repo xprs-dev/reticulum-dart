@@ -113,15 +113,24 @@ class PieceMask {
     );
   }
 
+  // [bits] may be shorter than [count]: a partial holder of a very large file
+  // says only as much as one packet takes, and claims nothing past it.
   bool has(int i) =>
-      i >= 0 && i < count && (bits[i >> 3] & (1 << (i & 7))) != 0;
+      i >= 0 &&
+      i < count &&
+      (i >> 3) < bits.length &&
+      (bits[i >> 3] & (1 << (i & 7))) != 0;
 
   void set(int i) {
     if (i < 0 || i >= count) return;
     bits[i >> 3] |= 1 << (i & 7);
+    _held = null;
   }
 
-  int get held {
+  int? _held;
+  int get held => _held ??= _count();
+
+  int _count() {
     var n = 0;
     for (var i = 0; i < count; i++) {
       if (has(i)) n++;
@@ -507,11 +516,20 @@ class FileServeSession {
     head.setUint32(0, m.pieceSize, Endian.big);
     head.setUint32(4, m.count, Endian.big);
     head.setUint64(8, m.size, Endian.big);
+    // One packet: a file of thousands of pieces has a map that does not fit
+    // a link of small packets. Who has it all sends no map, which says so;
+    // who has some sends as much of the map as fits.
+    final room = link.mdu - 49;
+    final fits = m.bits.length <= room;
     final b = BytesBuilder()
       ..addByte(kOpHave)
       ..add(fileHash)
-      ..add(head.buffer.asUint8List())
-      ..add(m.bits);
+      ..add(head.buffer.asUint8List());
+    if (fits) {
+      b.add(m.bits);
+    } else if (!m.isComplete) {
+      b.add(Uint8List.sublistView(m.bits, 0, room));
+    }
     return link.encrypt(b.toBytes(), context: RnsContext.none);
   }
 
@@ -747,14 +765,20 @@ class PieceFetchSession {
             ByteData.sublistView(cmd, 33, 37).getUint32(0, Endian.big);
         final count = ByteData.sublistView(cmd, 37, 41).getUint32(0, Endian.big);
         final size = ByteData.sublistView(cmd, 41, 49).getUint64(0, Endian.big);
-        final bits = Uint8List.fromList(cmd.sublist(49));
-        if ((count + 7) >> 3 > bits.length) {
-          error = 'short bitfield';
+        // The count follows from the sizes; a peer saying otherwise would
+        // have this side make a map of any size.
+        if (pieceSize <= 0 || count != pieceCountFor(size, pieceSize)) {
+          error = 'bad piece map';
           state = PieceReqState.failed;
           return const [];
         }
-        mask = PieceMask(
-            pieceSize: pieceSize, count: count, size: size, bits: bits);
+        mask = cmd.length == 49 && count > 0
+            ? PieceMask.full(size, pieceSize)
+            : PieceMask(
+                pieceSize: pieceSize,
+                count: count,
+                size: size,
+                bits: Uint8List.fromList(cmd.sublist(49)));
         state = PieceReqState.done;
       }
       return const [];

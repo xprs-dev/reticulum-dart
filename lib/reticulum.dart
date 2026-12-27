@@ -100,6 +100,7 @@ export 'src/services/files/disk_index.dart';
 export 'src/services/files/file_manifest.dart';
 export 'src/services/files/file_node.dart';
 export 'src/services/files/file_transfer.dart';
+export 'src/services/files/piece_swarm.dart';
 export 'src/services/files/media_file_source.dart';
 export 'src/services/files/partial_store.dart';
 // provider_connection.dart removed — superseded by whole-file Resource transfer.
