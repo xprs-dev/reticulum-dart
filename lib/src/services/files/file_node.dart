@@ -399,6 +399,12 @@ class FileTransferNode {
       // the dests are disjoint, so a real file link is never mis-accepted as DHT.
       if (dht != null &&
           RnsCrypto.constantTimeEquals(p.destHash, rpcDestHash)) {
+        if (!_answersCallers) {
+          // Before the handshake, which is the cost. The caller's lookup
+          // goes on with the next node.
+          callersRefused++;
+          return true;
+        }
         await _acceptDhtLink(p, arrivalHwMtu);
         return true;
       }
@@ -438,6 +444,26 @@ class FileTransferNode {
       }
     }
     return false;
+  }
+
+  /// Until when links to [rpcDestHash] are answered although this node does
+  /// not take part in the directory ([DhtNode.takesPart]).
+  int _callersUntilMs = 0;
+
+  /// Links to [rpcDestHash] left unanswered, for status.
+  int callersRefused = 0;
+
+  bool get _answersCallers =>
+      (dht?.takesPart?.call() ?? true) ||
+      DateTime.now().millisecondsSinceEpoch < _callersUntilMs;
+
+  /// Somebody was just told to come: a probe answered "have", an ask for a
+  /// file accepted. Who a link request is from is not known before the
+  /// handshake, so for [within] every caller is let in.
+  void expectCallers([Duration within = const Duration(minutes: 1)]) {
+    final until =
+        DateTime.now().millisecondsSinceEpoch + within.inMilliseconds;
+    if (until > _callersUntilMs) _callersUntilMs = until;
   }
 
   // ── Serve side ─────────────────────────────────────────────────────────
@@ -1542,7 +1568,7 @@ class FileTransferNode {
   /// Replies are sized to fit one datagram; a peer that needs more opens a link.
   Future<({int type, Uint8List body})?> answerProbe(Uint8List body) async {
     final d = dht;
-    if (d == null) return null;
+    if (d == null || !_answersCallers) return null;
     final inner = _untagDht(body);
     if (inner == null) return null;
     // Fit the answer inside one PLAIN packet: ~64 B per contact, ~185 B per
