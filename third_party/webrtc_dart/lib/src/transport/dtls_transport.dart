@@ -267,11 +267,11 @@ class RtcDtlsTransport {
       _effectiveRole = iceTransport.connection.iceControlling
           ? RtcDtlsRole.client
           : RtcDtlsRole.server;
-      _log.fine('$_debugPrefix DTLS role auto-detected: $_effectiveRole '
+      if (kWebRtcLog) _log.fine('$_debugPrefix DTLS role auto-detected: $_effectiveRole '
           '(iceControlling=${iceTransport.connection.iceControlling})');
     } else {
       _effectiveRole = role;
-      _log.fine('$_debugPrefix DTLS role preset: $_effectiveRole');
+      if (kWebRtcLog) _log.fine('$_debugPrefix DTLS role preset: $_effectiveRole');
     }
 
     _setState(RtcDtlsState.connecting);
@@ -335,7 +335,7 @@ class RtcDtlsTransport {
     String? failureReason;
 
     _dtlsStateSubscription = dtls!.onStateChange.listen((dtlsState) {
-      _log.fine('$_debugPrefix DTLS socket state: $dtlsState');
+      if (kWebRtcLog) _log.fine('$_debugPrefix DTLS socket state: $dtlsState');
 
       if (dtlsState == DtlsSocketState.connected) {
         if (!completer.isCompleted) {
@@ -376,7 +376,7 @@ class RtcDtlsTransport {
     });
 
     // Start handshake
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '$_debugPrefix Starting DTLS handshake (timeout: ${handshakeTimeout.inSeconds}s)');
     await dtls!.connect();
 
@@ -398,7 +398,7 @@ class RtcDtlsTransport {
     } catch (e) {
       // Log diagnostic info on failure
       _log.warning('$_debugPrefix Handshake failed: $failureReason');
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '$_debugPrefix DTLS state at failure: ${dtls?.state}, effectiveRole: $_effectiveRole');
       rethrow;
     }
@@ -409,7 +409,7 @@ class RtcDtlsTransport {
     // Set state to connected
     _setState(RtcDtlsState.connected);
 
-    _log.fine('$_debugPrefix DTLS connected');
+    if (kWebRtcLog) _log.fine('$_debugPrefix DTLS connected');
   }
 
   /// Update SRTP session from DTLS keys
@@ -427,7 +427,7 @@ class RtcDtlsTransport {
       throw StateError('SRTP keys not available from DTLS');
     }
 
-    _log.fine('$_debugPrefix SRTP profile: ${srtpContext.profile}');
+    if (kWebRtcLog) _log.fine('$_debugPrefix SRTP profile: ${srtpContext.profile}');
 
     srtp = SrtpSession(
       profile: srtpContext.profile!,
@@ -475,7 +475,7 @@ class RtcDtlsTransport {
       }
     });
 
-    _log.fine('$_debugPrefix SRTP session started');
+    if (kWebRtcLog) _log.fine('$_debugPrefix SRTP session started');
   }
 
   /// Check if a packet is RTCP (vs RTP)
@@ -576,7 +576,7 @@ class RtcDtlsTransport {
   /// Set state and emit event
   void _setState(RtcDtlsState state) {
     if (state != _state) {
-      _log.fine('$_debugPrefix state change $_state -> $state');
+      if (kWebRtcLog) _log.fine('$_debugPrefix state change $_state -> $state');
       _state = state;
       if (!_stateController.isClosed) {
         _stateController.add(state);
@@ -653,6 +653,7 @@ class _IceToDtlsAdapter implements dtls_ctx.DtlsTransport {
         final firstByte = data[0];
 
         if (firstByte >= 20 && firstByte <= 63) {
+          if (!_isNew(data)) return;
           // DTLS packet - forward to DTLS transport or buffer if no listener
           if (_hasListener) {
             _receiveController.add(data);
@@ -686,7 +687,73 @@ class _IceToDtlsAdapter implements dtls_ctx.DtlsTransport {
     if (!_isOpen) {
       throw StateError('Transport is closed');
     }
+    _keep(data);
     await iceConnection.send(data);
+  }
+
+  // The handshake, until it is answered (RFC 6347 4.2.4). Its messages were
+  // sent once: one lost packet of about ten, and there was no connection.
+
+  static const int _appData = 23;
+
+  /// What was sent since the other side last said something new.
+  final List<Uint8List> _flight = [];
+  bool _answered = true;
+  Timer? _repeat;
+  int _repeats = 0;
+
+  /// Handshake records seen, by epoch and number: a repeated one is not for
+  /// the handshake to see twice.
+  final Set<int> _seen = {};
+  bool _done = false;
+
+  void _keep(Uint8List data) {
+    if (_done || data.isEmpty || data[0] >= _appData) return;
+    if (_answered) {
+      _answered = false;
+      _flight.clear();
+      _repeats = 0;
+    }
+    _flight.add(data);
+    _later();
+  }
+
+  void _later() {
+    _repeat?.cancel();
+    if (_repeats >= 6 || !_isOpen) return;
+    _repeat = Timer(Duration(milliseconds: 400 << _repeats), () async {
+      _repeats++;
+      for (final m in _flight.toList()) {
+        if (!_isOpen || _done) return;
+        try {
+          await iceConnection.send(m);
+        } catch (_) {
+          // The next time, or not at all.
+        }
+      }
+      if (!_done) _later();
+    });
+  }
+
+  bool _isNew(Uint8List d) {
+    if (d[0] == _appData) {
+      // It has the keys and uses them: it had our last word.
+      if (!_done) {
+        _done = true;
+        _repeat?.cancel();
+        _flight.clear();
+        _seen.clear();
+      }
+      return true;
+    }
+    if (_done || d.length < 13) return true;
+    var n = d[0] - 20;
+    for (var i = 3; i < 11; i++) {
+      n = n << 8 | d[i];
+    }
+    if (!_seen.add(n)) return false;
+    _answered = true;
+    return true;
   }
 
   @override
@@ -696,6 +763,7 @@ class _IceToDtlsAdapter implements dtls_ctx.DtlsTransport {
   Future<void> close() async {
     if (_isOpen) {
       _isOpen = false;
+      _repeat?.cancel();
       _receiveBuffer.clear();
       _srtpBuffer.clear();
       await _iceDataSubscription?.cancel();

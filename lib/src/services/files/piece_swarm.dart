@@ -66,8 +66,12 @@ class SwarmSourceStatus {
       this.identity, this.tier, this.connected, this.bytes, this.have);
 }
 
+/// One request at a time to a source; it has [PieceSwarm.perSource] of them.
 class _Slot {
-  _Slot(this.source);
+  _Slot(this.source, this.nth);
+
+  /// The first opens the way; the others follow when it is open.
+  final int nth;
   SwarmSource source;
   SwarmPeer? peer;
   bool opening = false;
@@ -79,6 +83,7 @@ class _Slot {
   int askedHaveMs = 0;
 
   bool get live => peer != null && !peer!.dead;
+  bool isOf(RnsIdentity id) => source.identity.hexHash == id.hexHash;
 }
 
 class PieceSwarm {
@@ -93,6 +98,7 @@ class PieceSwarm {
     PieceOrder order = PieceOrder.any,
     int head = 0,
     this.maxPeers = 8,
+    this.perSource = 1,
     this.log,
     this.onProgress,
     Random? random,
@@ -124,6 +130,11 @@ class PieceSwarm {
   /// of SHA-256 is a dropped frame on a phone). Null: checked here.
   final Future<bool> Function(int piece, Uint8List bytes)? verify;
   final int maxPeers;
+
+  /// How many pieces one source works on at a time, each over a link of its
+  /// own. A piece takes some round trips of asking; with the next one asked
+  /// for meanwhile, a far source is not idle for them.
+  final int perSource;
   final void Function(String)? log;
 
   /// A piece landed, or a source came or went.
@@ -173,22 +184,29 @@ class PieceSwarm {
 
   List<SwarmSourceStatus> get sources => [
         for (final s in _slots)
-          SwarmSourceStatus(s.source.identity, s.source.tier, s.live, s.bytes,
-              s.peer?.mask?.held ?? 0)
+          if (s.nth == 0)
+            SwarmSourceStatus(
+                s.source.identity,
+                s.source.tier,
+                _same(s).any((o) => o.live),
+                _same(s).fold(0, (n, o) => n + o.bytes),
+                _same(s).fold(0, (n, o) => max(n, o.peer?.mask?.held ?? 0)))
       ];
+
+  Iterable<_Slot> _same(_Slot s) =>
+      perSource == 1 ? [s] : _slots.where((o) => o.isOf(s.source.identity));
 
   /// Another holder, or a better idea of what a known one costs. One that
   /// was given up is tried again: somebody just named it.
   void add(Iterable<SwarmSource> more) {
     for (final m in more) {
-      final had = _slots
-          .where((s) => s.source.identity.hexHash == m.identity.hexHash)
-          .firstOrNull;
-      if (had == null) {
-        _slots.add(_Slot(m));
-      } else {
-        had.source = m;
-        if (had.fails >= maxFails && !had.banned) had.fails = 0;
+      final had = _slots.where((s) => s.isOf(m.identity)).toList();
+      for (final s in had) {
+        s.source = m;
+        if (s.fails >= maxFails && !s.banned) s.fails = 0;
+      }
+      for (var n = had.length; n < perSource; n++) {
+        _slots.add(_Slot(m, n));
       }
     }
     _settle();
@@ -213,7 +231,8 @@ class PieceSwarm {
         _assign();
         if (complete) break;
         final hopeful = _slots.any((s) =>
-            !s.banned && (s.live || s.opening || s.fails < maxFails));
+            !s.banned &&
+            (s.live || s.opening || (s.nth == 0 && s.fails < maxFails)));
         if (!hopeful) {
           if (patience == Duration.zero) break;
           try {
@@ -249,13 +268,16 @@ class PieceSwarm {
             !s.opening &&
             !s.banned &&
             s.again == null &&
-            s.fails < maxFails)
+            s.fails < maxFails &&
+            (s.nth == 0 || _same(s).any((o) => o.nth == 0 && o.live)))
           s
-    ]..sort((a, b) => a.source.tier != b.source.tier
-        ? a.source.tier.compareTo(b.source.tier)
-        : a.fails.compareTo(b.fails));
+    ]..sort((a, b) => a.nth != b.nth
+        ? a.nth.compareTo(b.nth)
+        : a.source.tier != b.source.tier
+            ? a.source.tier.compareTo(b.source.tier)
+            : a.fails.compareTo(b.fails));
     for (final s in idle) {
-      if (busy >= maxPeers) return;
+      if (busy >= maxPeers * perSource) return;
       busy++;
       s.opening = true;
       unawaited(open(s.source).then((p) {
@@ -325,7 +347,9 @@ class PieceSwarm {
     bool wanted(int i) =>
         !has(i) &&
         mask.has(i) &&
-        (endgame ? s.piece != i : !_inFlight.contains(i)) &&
+        (endgame
+            ? _same(s).every((o) => o.piece != i)
+            : !_inFlight.contains(i)) &&
         !_betterHas(s, i);
     if (_order == PieceOrder.sequential) {
       for (var i = max(_head, _first); i < count; i++) {
@@ -348,7 +372,7 @@ class PieceSwarm {
       if (!wanted(i)) continue;
       var n = 0;
       for (final o in _slots) {
-        if (o.live && (o.peer!.mask?.has(i) ?? false)) n++;
+        if (o.nth == 0 && o.live && (o.peer!.mask?.has(i) ?? false)) n++;
       }
       if (n < rare) {
         rare = n;
@@ -412,9 +436,11 @@ class PieceSwarm {
       // asked of it. What it gave before was checked too, and stays.
       log?.call('piece $piece from '
           '${s.source.identity.hexHash.substring(0, 8)} is not the piece');
-      s.banned = true;
-      s.peer?.close();
-      s.peer = null;
+      for (final o in _same(s)) {
+        o.banned = true;
+        o.peer?.close();
+        o.peer = null;
+      }
       return _settle();
     }
     if (has(piece)) return _settle();

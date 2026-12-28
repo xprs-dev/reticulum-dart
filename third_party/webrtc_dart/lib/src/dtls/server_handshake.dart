@@ -104,7 +104,7 @@ class ServerHandshakeCoordinator {
     Uint8List body, {
     Uint8List? fullMessage,
   }) async {
-    _log.fine('Processing $messageType in state $_state');
+    if (kWebRtcLog) _log.fine('Processing $messageType in state $_state');
     switch (messageType) {
       case HandshakeType.clientHello:
         await _processClientHello(body, fullMessage: fullMessage);
@@ -145,13 +145,13 @@ class ServerHandshakeCoordinator {
       for (final serverProfile in supportedSrtpProfiles) {
         if (clientSrtpProfiles.contains(serverProfile)) {
           srtpContext.profile = serverProfile;
-          _log.fine('Selected SRTP profile: $serverProfile');
+          if (kWebRtcLog) _log.fine('Selected SRTP profile: $serverProfile');
           break;
         }
       }
     }
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Processing ClientHello (cookie length: ${clientHello.cookie.length}, ems=${dtlsContext.useExtendedMasterSecret}, srtp=${srtpContext.profile})');
 
     // Check if cookie is present
@@ -161,7 +161,7 @@ class ServerHandshakeCoordinator {
       // the client may not have received our HelloVerifyRequest (packet loss).
       // Per RFC 6347, we should re-send the HelloVerifyRequest.
       if (_state == ServerHandshakeState.waitingForClientHelloWithCookie) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             'Retransmitted first ClientHello (no cookie) detected, re-sending HelloVerifyRequest');
         final currentFlight = flightManager.currentFlight;
         if (currentFlight != null) {
@@ -187,13 +187,13 @@ class ServerHandshakeCoordinator {
       _state = ServerHandshakeState.waitingForClientHelloWithCookie;
     } else {
       // Second ClientHello with cookie - verify and proceed
-      _log.fine('Second ClientHello - verifying cookie');
+      if (kWebRtcLog) _log.fine('Second ClientHello - verifying cookie');
 
       // Handle retransmission: if we're in a later state, this is a retransmit
       // We should re-send the last flight (RFC 6347 Section 4.2.4)
       if (_state == ServerHandshakeState.waitingForClientKeyExchange ||
           _state == ServerHandshakeState.waitingForClientFinished) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             'Retransmitted ClientHello detected in state $_state, re-sending last flight');
         // Just re-send the current flight - the caller will handle it via _sendPendingFlights
         final currentFlight = flightManager.currentFlight;
@@ -214,7 +214,7 @@ class ServerHandshakeCoordinator {
         throw StateError('Cookie mismatch');
       }
 
-      _log.fine('Cookie verified, generating key pair');
+      if (kWebRtcLog) _log.fine('Cookie verified, generating key pair');
 
       // Add to handshake messages (use fullMessage if available, includes header)
       dtlsContext.addHandshakeMessage(fullMessage ?? data);
@@ -225,7 +225,7 @@ class ServerHandshakeCoordinator {
       // Generate our ECDH key pair
       await _generateKeyPair();
 
-      _log.fine('Key pair generated, creating Flight 4');
+      if (kWebRtcLog) _log.fine('Key pair generated, creating Flight 4');
 
       // Send Flight 4 (ServerHello + Certificate + ServerKeyExchange + ServerHelloDone)
       final flight4 = ServerFlight4(
@@ -239,7 +239,7 @@ class ServerHandshakeCoordinator {
       );
 
       final messages = await flight4.generateMessages();
-      _log.fine('Flight 4 has ${messages.length} messages');
+      if (kWebRtcLog) _log.fine('Flight 4 has ${messages.length} messages');
       flightManager.addFlight(flight4, messages);
 
       _state = ServerHandshakeState.waitingForClientKeyExchange;
@@ -288,7 +288,7 @@ class ServerHandshakeCoordinator {
 
       // Derive master secret from pre-master secret
       // Only use extended master secret if negotiated with client (RFC 7627)
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Deriving master secret (extended=${dtlsContext.useExtendedMasterSecret})');
       final masterSecret = KeyDerivation.deriveMasterSecret(
         dtlsContext,

@@ -52,14 +52,14 @@ class AEADCipherSuite {
     // Construct additional authenticated data (AAD) - always uses plaintext length
     final aad = _constructAAD(header, plaintext.length);
 
-    _log.fine('encrypt: epoch=${header.epoch} seq=${header.sequenceNumber}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine('encrypt: epoch=${header.epoch} seq=${header.sequenceNumber}');
+    if (kWebRtcLog) _log.fine(
         'plaintext (${plaintext.length} bytes): ${plaintext.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'writeKey: ${writeKey.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'nonce: ${nonce.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'aad: ${aad.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     // Encrypt with appropriate algorithm
@@ -88,7 +88,7 @@ class AEADCipherSuite {
     result.setRange(0, explicitNonce.length, explicitNonce);
     result.setRange(explicitNonce.length, result.length, ciphertext);
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'result (${result.length} bytes): ${result.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     return result;

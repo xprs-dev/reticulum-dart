@@ -106,12 +106,12 @@ class DtlsServer extends DtlsSocket {
 
     // Create application data record
     final record = _recordLayer.wrapApplicationData(data);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'DTLS send: data=${data.length} bytes, epoch=${record.epoch}, seq=${record.sequenceNumber}');
 
     // Encrypt and send
     final encrypted = await _recordLayer.encryptRecord(record);
-    _log.fine('DTLS send encrypted: ${encrypted.length} bytes');
+    if (kWebRtcLog) _log.fine('DTLS send encrypted: ${encrypted.length} bytes');
     await transport.send(encrypted);
   }
 
@@ -136,12 +136,12 @@ class DtlsServer extends DtlsSocket {
 
             case ContentType.changeCipherSpec:
               // CCS received - increment read epoch for decryption
-              _log.fine('Received ChangeCipherSpec');
+              if (kWebRtcLog) _log.fine('Received ChangeCipherSpec');
               dtlsContext.readEpoch++;
 
               // Reprocess buffered future-epoch records
               if (_futureEpochBuffer.isNotEmpty) {
-                _log.fine(
+                if (kWebRtcLog) _log.fine(
                   'Reprocessing ${_futureEpochBuffer.length} buffered records',
                 );
                 final buffered = List<Uint8List>.from(_futureEpochBuffer);
@@ -176,7 +176,7 @@ class DtlsServer extends DtlsSocket {
         }
 
         // Check if handshake is complete
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             'Checking handshake: isComplete=${_handshakeCoordinator.isComplete}, isConnected=$isConnected');
         if (_handshakeCoordinator.isComplete && !isConnected) {
           _onHandshakeComplete();
@@ -203,7 +203,7 @@ class DtlsServer extends DtlsSocket {
       final fragment = FragmentedHandshake.deserialize(data.sublist(offset));
       offset += 12 + fragment.fragmentLength;
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Received fragment: type=${fragment.msgType}, seq=${fragment.messageSeq}, '
           'offset=${fragment.fragmentOffset}/${fragment.length}, fragLen=${fragment.fragmentLength}');
 
@@ -225,7 +225,7 @@ class DtlsServer extends DtlsSocket {
 
         if (totalReceived >= fragment.length) {
           // We have all fragments - reassemble
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               'Reassembling ${fragments.length} fragments for message ${fragment.msgType}');
           final assembled = FragmentedHandshake.assemble(fragments);
           _fragmentBuffer.remove(key);
@@ -298,7 +298,7 @@ class DtlsServer extends DtlsSocket {
       );
     } else {
       // Simple send without waiting (for flights that don't expect a response, like flight 6)
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
         'Sending flight $flightNumber with ${currentFlight.messages.length} messages',
       );
       for (final message in currentFlight.messages) {
@@ -324,11 +324,11 @@ class DtlsServer extends DtlsSocket {
         retransmitCount++) {
       // Send all messages in flight
       if (retransmitCount == 0) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
           'Sending flight $flightNumber with ${messages.length} messages',
         );
       } else {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
           'Retransmitting flight $flightNumber (attempt $retransmitCount/$_maxRetransmitCount)',
         );
       }
@@ -351,7 +351,7 @@ class DtlsServer extends DtlsSocket {
         final currentFlightNum = _handshakeCoordinator.currentFlight;
         if (currentFlightNum >= expectedNextFlight ||
             _handshakeCoordinator.state == ServerHandshakeState.completed) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
             'Flight $flightNumber complete, advanced to state ${_handshakeCoordinator.state}',
           );
           return;
@@ -361,7 +361,7 @@ class DtlsServer extends DtlsSocket {
         if (_handshakeCoordinator.state == ServerHandshakeState.failed ||
             state == DtlsSocketState.failed ||
             state == DtlsSocketState.closed) {
-          _log.fine('Flight $flightNumber aborted due to failure/close');
+          if (kWebRtcLog) _log.fine('Flight $flightNumber aborted due to failure/close');
           return;
         }
       }
@@ -392,10 +392,10 @@ class DtlsServer extends DtlsSocket {
       srtpContext.keyMaterial = srtpKeyMaterial;
       srtpContext.extractKeys(srtpKeyMaterial, false);
 
-      _log.fine('Exported SRTP keys for profile ${srtpContext.profile}');
-      _log.fine(
+      if (kWebRtcLog) _log.fine('Exported SRTP keys for profile ${srtpContext.profile}');
+      if (kWebRtcLog) _log.fine(
           'Local key: ${srtpContext.localMasterKey?.length} bytes, salt: ${srtpContext.localMasterSalt?.length} bytes');
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Remote key: ${srtpContext.remoteMasterKey?.length} bytes, salt: ${srtpContext.remoteMasterSalt?.length} bytes');
       // Debug: print actual keys
       final localKeyHex = srtpContext.localMasterKey
@@ -410,12 +410,12 @@ class DtlsServer extends DtlsSocket {
       final remoteSaltHex = srtpContext.remoteMasterSalt
           ?.map((b) => b.toRadixString(16).padLeft(2, '0'))
           .join(' ');
-      _log.fine('localMasterKey: $localKeyHex');
-      _log.fine('localMasterSalt: $localSaltHex');
-      _log.fine('remoteMasterKey: $remoteKeyHex');
-      _log.fine('remoteMasterSalt: $remoteSaltHex');
+      if (kWebRtcLog) _log.fine('localMasterKey: $localKeyHex');
+      if (kWebRtcLog) _log.fine('localMasterSalt: $localSaltHex');
+      if (kWebRtcLog) _log.fine('remoteMasterKey: $remoteKeyHex');
+      if (kWebRtcLog) _log.fine('remoteMasterSalt: $remoteSaltHex');
     } else {
-      _log.fine('No SRTP profile negotiated, skipping key export');
+      if (kWebRtcLog) _log.fine('No SRTP profile negotiated, skipping key export');
     }
 
     // Mark as connected
@@ -427,7 +427,7 @@ class DtlsServer extends DtlsSocket {
   Future<void> _processAlert(Uint8List data) async {
     try {
       final alert = Alert.parse(data);
-      _log.fine('Received alert: $alert');
+      if (kWebRtcLog) _log.fine('Received alert: $alert');
 
       if (alert.isFatal) {
         _log.warning('Fatal alert received, closing connection');
@@ -437,7 +437,7 @@ class DtlsServer extends DtlsSocket {
         }
         await close();
       } else if (alert.description == AlertDescription.closeNotify) {
-        _log.fine('Close notify received, closing connection');
+        if (kWebRtcLog) _log.fine('Close notify received, closing connection');
         await close();
       } else {
         _log.warning('Alert: ${alert.description}');
@@ -456,7 +456,7 @@ class DtlsServer extends DtlsSocket {
       final alertRecord = _recordLayer.wrapAlert(alert);
       final serialized = await _recordLayer.encryptRecord(alertRecord);
       await transport.send(serialized);
-      _log.fine('Sent alert: $alert');
+      if (kWebRtcLog) _log.fine('Sent alert: $alert');
     } catch (e) {
       _log.warning('Error sending alert: $e');
     }

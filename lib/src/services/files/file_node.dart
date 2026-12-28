@@ -1147,6 +1147,8 @@ class FileTransferNode {
         order: order,
         head: head,
         maxPeers: maxPeers,
+        // Small files have too few pieces for it.
+        perSource: size > 8 * pieceSize ? 2 : 1,
         log: (m) => log?.call('files: ${key.substring(0, 8)}: $m'),
         open: (s) =>
             plane?.open(s.identity, fileHash, pieceSize,
@@ -1384,7 +1386,11 @@ class FileTransferNode {
     _directAsked[key] = now;
     final id = _hex(e.link.linkId!).substring(0, 16);
     final signal = await d.lanes.offer(id);
-    if (signal == null || e.dead) return;
+    if (signal == null || e.dead) {
+      // The file was here before the signal was: the next one may ask.
+      if (e.dead) _directAsked.remove(key);
+      return;
+    }
     send(e.session.askDirect(signal).pack());
     final Uint8List answer;
     try {

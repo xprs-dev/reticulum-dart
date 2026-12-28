@@ -4,6 +4,9 @@
 //
 //   dart run tool/direct_bench.dart share <name> <MiB> [hub] [seconds]
 //   dart run tool/direct_bench.dart fetch <name> <MiB> [hub]
+//   dart run tool/direct_bench.dart hub          a hub of its own on 4242
+//
+// tool/direct_bench_nat.sh puts the two behind routers of their own.
 //
 // The file and the sharer's identity follow from <name> (a bench identity,
 // nobody's), so the two need no other word between them.
@@ -60,6 +63,19 @@ class _Made implements LaterFileSource, RangedFileSource {
 }
 
 Future<void> main(List<String> a) async {
+  if (a[0] == 'hub') {
+    final hub = RnsTransport()..transportId = (await RnsIdentity.generate()).hash;
+    final srv = RnsTcpServerInterface(
+        port: 4242,
+        transport: hub,
+        onPacket: (raw, via) {
+          final p = RnsPacket.parse(raw);
+          if (p != null) unawaited(hub.ingest(p, via));
+        });
+    await srv.bind();
+    say('a hub on 4242');
+    return;
+  }
   final share = a[0] == 'share', name = a[1], mb = int.parse(a[2]);
   final hub = (a.length > 3 ? a[3] : 'hub1.xprs.dev:4242').split(':');
   final file = _Made(name, mb << 20);

@@ -147,14 +147,14 @@ class DtlsRecordLayer {
         // Check epoch
         if (record.epoch > dtlsContext.readEpoch) {
           // Future epoch - might be retransmission, buffer it
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               'Skipping record with epoch ${record.epoch} (readEpoch=${dtlsContext.readEpoch})');
           continue;
         }
 
         if (record.epoch < dtlsContext.readEpoch) {
           // Old epoch - ignore
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               'Ignoring old record with epoch ${record.epoch} (readEpoch=${dtlsContext.readEpoch})');
           continue;
         }
@@ -192,7 +192,7 @@ class DtlsRecordLayer {
         // Check epoch
         if (record.epoch > dtlsContext.readEpoch) {
           // Future epoch - buffer the raw record for later processing
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               'Buffering future-epoch record with epoch ${record.epoch} (readEpoch=${dtlsContext.readEpoch}), type=${record.contentType}');
           futureEpochBuffer.add(record.serialize());
           continue;
@@ -200,7 +200,7 @@ class DtlsRecordLayer {
 
         if (record.epoch < dtlsContext.readEpoch) {
           // Old epoch - ignore
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               'Ignoring old record with epoch ${record.epoch} (readEpoch=${dtlsContext.readEpoch})');
           continue;
         }
@@ -216,7 +216,7 @@ class DtlsRecordLayer {
         ));
       } catch (e) {
         // Record processing failed - continue with others
-        _log.fine('Error processing record: $e');
+        if (kWebRtcLog) _log.fine('Error processing record: $e');
         continue;
       }
     }

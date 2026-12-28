@@ -80,22 +80,22 @@ Future<Uint8List> computePreMasterSecret(
   Uint8List remotePublicKeyBytes,
   NamedCurve curve,
 ) async {
-  _log.fine('computePreMasterSecret: curve=$curve');
-  _log.fine(
+  if (kWebRtcLog) _log.fine('computePreMasterSecret: curve=$curve');
+  if (kWebRtcLog) _log.fine(
       'remotePublicKey (${remotePublicKeyBytes.length} bytes): ${remotePublicKeyBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
   // Extract and print local private key
   final localKeyPairData = await localKeyPair.extract();
   if (localKeyPairData is SimpleKeyPairData) {
     final privateBytes = Uint8List.fromList(localKeyPairData.bytes);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'localPrivateKey (${privateBytes.length} bytes): ${privateBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
   }
 
   // Extract and print local public key
   final localPublicKey = await localKeyPair.extractPublicKey();
   if (localPublicKey is SimplePublicKey) {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'localPublicKey (${localPublicKey.bytes.length} bytes): ${localPublicKey.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
   }
 
@@ -112,7 +112,7 @@ Future<Uint8List> computePreMasterSecret(
 
   // Extract bytes from SecretKey
   final bytes = await sharedSecret.extractBytes();
-  _log.fine(
+  if (kWebRtcLog) _log.fine(
       'sharedSecret (${bytes.length} bytes): ${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
   return Uint8List.fromList(bytes);
 }

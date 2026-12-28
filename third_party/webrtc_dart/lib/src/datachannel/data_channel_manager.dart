@@ -117,7 +117,7 @@ class DataChannelManager {
     // Register channel
     _channels[streamId] = channel;
 
-    _log.fine('Creating RTCDataChannel: label=$label, streamId=$streamId');
+    if (kWebRtcLog) _log.fine('Creating RTCDataChannel: label=$label, streamId=$streamId');
 
     // Open the channel (sends DCEP OPEN) - fire immediately, don't await
     // Using unawaited() to start execution immediately without scheduling delay

@@ -62,11 +62,16 @@ class CryptoConfig {
   /// Cached cipher instance for reuse
   static AesGcmCipher? _cachedCipher;
 
+  /// The host's own cipher, taken before any other.
+  static AesGcmCipher Function()? custom;
+
   /// Create an AES-GCM cipher based on current configuration.
   ///
   /// If [useNative] is true and OpenSSL is available, returns native cipher.
   /// Otherwise returns pure Dart implementation.
   static AesGcmCipher createAesGcm() {
+    final c = custom;
+    if (c != null) return c();
     if (useNative && isNativeAvailable) {
       try {
         return platform.createNativeCipher();

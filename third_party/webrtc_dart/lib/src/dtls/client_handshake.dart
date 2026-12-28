@@ -130,7 +130,7 @@ class ClientHandshakeCoordinator {
     Uint8List body, {
     Uint8List? fullMessage,
   }) async {
-    _log.fine('Processing $messageType in state $_state');
+    if (kWebRtcLog) _log.fine('Processing $messageType in state $_state');
     switch (messageType) {
       case HandshakeType.helloVerifyRequest:
         await _processHelloVerifyRequest(body);
@@ -198,20 +198,20 @@ class ClientHandshakeCoordinator {
     // RFC 6347 Section 4.2.1: HelloVerifyRequest is optional
     // Server may skip it and send ServerHello directly
     if (_state == ClientHandshakeState.waitingForHelloVerifyRequest) {
-      _log.fine('Server skipped HelloVerifyRequest, proceeding directly');
+      if (kWebRtcLog) _log.fine('Server skipped HelloVerifyRequest, proceeding directly');
       // Mark Flight 1 as complete
       flightManager.moveToNextFlight();
       _state = ClientHandshakeState.waitingForServerHello;
 
       // Important: The ClientHello is already in the handshake buffer from Flight 1
       // Server will include it in its verify_data calculation
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Handshake buffer has ${dtlsContext.handshakeMessages.length} messages after ClientHello');
     }
 
     if (_state != ClientHandshakeState.waitingForServerHello) {
       // DTLS retransmission - silently ignore duplicate messages from previous flights
-      _log.fine('Ignoring retransmitted ServerHello in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted ServerHello in state $_state');
       return;
     }
 
@@ -222,24 +222,24 @@ class ClientHandshakeCoordinator {
 
     // Store selected cipher suite
     cipherContext.cipherSuite = serverHello.cipherSuite;
-    _log.fine('Selected cipher suite: ${serverHello.cipherSuite}');
+    if (kWebRtcLog) _log.fine('Selected cipher suite: ${serverHello.cipherSuite}');
 
     // Check if server echoed extended master secret extension
     dtlsContext.useExtendedMasterSecret = serverHello.hasExtendedMasterSecret;
-    _log.fine('Extended master secret: ${dtlsContext.useExtendedMasterSecret}');
+    if (kWebRtcLog) _log.fine('Extended master secret: ${dtlsContext.useExtendedMasterSecret}');
 
     // Extract negotiated SRTP profile from ServerHello
     final negotiatedSrtpProfile = serverHello.srtpProfile;
     if (negotiatedSrtpProfile != null && srtpContext != null) {
       srtpContext!.profile = negotiatedSrtpProfile;
-      _log.fine('Negotiated SRTP profile: $negotiatedSrtpProfile');
+      if (kWebRtcLog) _log.fine('Negotiated SRTP profile: $negotiatedSrtpProfile');
     } else if (srtpContext != null) {
-      _log.fine('No SRTP profile in ServerHello');
+      if (kWebRtcLog) _log.fine('No SRTP profile in ServerHello');
     }
 
     // Add to handshake messages (use fullMessage if available, includes header)
     dtlsContext.addHandshakeMessage(fullMessage ?? data);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Added ServerHello to buffer, now ${dtlsContext.handshakeMessages.length} messages');
 
     _state = ClientHandshakeState.waitingForCertificate;
@@ -251,7 +251,7 @@ class ClientHandshakeCoordinator {
     // Ignore retransmissions from previous flights
     if (_state == ClientHandshakeState.waitingForServerFinished ||
         _state == ClientHandshakeState.completed) {
-      _log.fine('Ignoring retransmitted Certificate in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted Certificate in state $_state');
       return;
     }
 
@@ -264,7 +264,7 @@ class ClientHandshakeCoordinator {
 
     // Parse Certificate message
     _serverCertificate = Certificate.parse(data);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Received certificate with ${_serverCertificate!.certificates.length} certificate(s)');
 
     // Note: Certificate chain validation is not performed here (matching werift:
@@ -283,7 +283,7 @@ class ClientHandshakeCoordinator {
     // Ignore retransmissions from previous flights
     if (_state == ClientHandshakeState.waitingForServerFinished ||
         _state == ClientHandshakeState.completed) {
-      _log.fine('Ignoring retransmitted ServerKeyExchange in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted ServerKeyExchange in state $_state');
       return;
     }
 
@@ -292,7 +292,7 @@ class ClientHandshakeCoordinator {
         _state != ClientHandshakeState.waitingForCertificate &&
         _state != ClientHandshakeState.waitingForServerHello) {
       // DTLS retransmission - silently ignore duplicate messages from previous flights
-      _log.fine('Ignoring retransmitted ServerKeyExchange in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted ServerKeyExchange in state $_state');
       return;
     }
 
@@ -303,8 +303,8 @@ class ClientHandshakeCoordinator {
     cipherContext.remotePublicKey = ske.publicKey;
     cipherContext.namedCurve = ske.curve;
     cipherContext.signatureScheme = ske.signatureScheme;
-    _log.fine('Selected curve: ${ske.curve}');
-    _log.fine('Server public key: ${ske.publicKey.length} bytes');
+    if (kWebRtcLog) _log.fine('Selected curve: ${ske.curve}');
+    if (kWebRtcLog) _log.fine('Server public key: ${ske.publicKey.length} bytes');
 
     // Verify signature if we have a certificate
     if (_serverCertificate != null &&
@@ -321,7 +321,7 @@ class ClientHandshakeCoordinator {
         // In a production system, you would fail the handshake here
         // throw StateError('ServerKeyExchange signature verification failed');
       } else {
-        _log.fine('ServerKeyExchange signature verified');
+        if (kWebRtcLog) _log.fine('ServerKeyExchange signature verified');
       }
     }
 
@@ -337,16 +337,16 @@ class ClientHandshakeCoordinator {
     // Ignore retransmissions from previous flights
     if (_state == ClientHandshakeState.waitingForServerFinished ||
         _state == ClientHandshakeState.completed) {
-      _log.fine('Ignoring retransmitted CertificateRequest in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted CertificateRequest in state $_state');
       return;
     }
 
     // CertificateRequest can arrive after ServerKeyExchange
     if (_state != ClientHandshakeState.waitingForServerHelloDone) {
-      _log.fine('CertificateRequest received unexpectedly in state $_state');
+      if (kWebRtcLog) _log.fine('CertificateRequest received unexpectedly in state $_state');
     }
 
-    _log.fine('Server requested client certificate');
+    if (kWebRtcLog) _log.fine('Server requested client certificate');
     _certificateRequested = true;
 
     // Add to handshake messages
@@ -361,7 +361,7 @@ class ClientHandshakeCoordinator {
     // Ignore retransmissions from previous flights
     if (_state == ClientHandshakeState.waitingForServerFinished ||
         _state == ClientHandshakeState.completed) {
-      _log.fine('Ignoring retransmitted ServerHelloDone in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted ServerHelloDone in state $_state');
       return;
     }
 
@@ -370,7 +370,7 @@ class ClientHandshakeCoordinator {
         _state != ClientHandshakeState.waitingForServerKeyExchange &&
         _state != ClientHandshakeState.waitingForCertificate) {
       // DTLS retransmission - silently ignore duplicate messages from previous flights
-      _log.fine('Ignoring retransmitted ServerHelloDone in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted ServerHelloDone in state $_state');
       return;
     }
 
@@ -411,7 +411,7 @@ class ClientHandshakeCoordinator {
     if (_state != ClientHandshakeState.waitingForServerFinished) {
       // DTLS retransmission - silently ignore duplicate Finished messages
       // This can happen if our final ACK was lost and server retransmits
-      _log.fine('Ignoring retransmitted Finished in state $_state');
+      if (kWebRtcLog) _log.fine('Ignoring retransmitted Finished in state $_state');
       return;
     }
 
@@ -511,7 +511,7 @@ class ClientHandshakeCoordinator {
       final publicKey =
           _extractPublicKeyFromCertificate(certificate.entityCertificate!);
       if (publicKey == null) {
-        _log.fine('Could not extract public key from certificate');
+        if (kWebRtcLog) _log.fine('Could not extract public key from certificate');
         return false;
       }
 
@@ -522,7 +522,7 @@ class ClientHandshakeCoordinator {
       // Parse DER signature
       final ecSignature = _parseDerSignature(ske.signature);
       if (ecSignature == null) {
-        _log.fine('Could not parse DER signature');
+        if (kWebRtcLog) _log.fine('Could not parse DER signature');
         return false;
       }
 

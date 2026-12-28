@@ -233,7 +233,7 @@ class RTCDataChannel {
 
   /// Open the data channel (send DCEP OPEN)
   Future<void> open() async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'RTCDataChannel.open() called: label=$label, streamId=$streamId, state=$_state');
     if (_state != DataChannelState.connecting) {
       throw StateError('RTCDataChannel already opened or closed');
@@ -247,14 +247,14 @@ class RTCDataChannel {
       protocol: protocol,
     );
 
-    _log.fine('Sending DCEP OPEN: streamId=$streamId, label=$label');
+    if (kWebRtcLog) _log.fine('Sending DCEP OPEN: streamId=$streamId, label=$label');
     await _association.sendData(
       streamId: streamId,
       data: openMessage.serialize(),
       ppid: SctpPpid.dcep.value,
       unordered: false,
     );
-    _log.fine('DCEP OPEN sent: streamId=$streamId');
+    if (kWebRtcLog) _log.fine('DCEP OPEN sent: streamId=$streamId');
   }
 
   /// Handle DCEP ACK

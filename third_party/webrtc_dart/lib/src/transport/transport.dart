@@ -215,7 +215,7 @@ class MediaTransport {
         // Already in connecting state from ICE
         break;
       case rtc.RtcDtlsState.connected:
-        _logMedia.fine('[$debugLabel] DTLS connected');
+        if (kWebRtcLog) _logMedia.fine('[$debugLabel] DTLS connected');
         _setState(TransportState.connected);
         break;
       case rtc.RtcDtlsState.failed:
@@ -232,7 +232,7 @@ class MediaTransport {
   /// Start DTLS handshake after ICE connection is established
   Future<void> _startDtlsHandshake() async {
     if (_dtlsStarted) {
-      _logMedia.fine('[$debugLabel] DTLS already started, skipping');
+      if (kWebRtcLog) _logMedia.fine('[$debugLabel] DTLS already started, skipping');
       return;
     }
     _dtlsStarted = true;
@@ -241,7 +241,7 @@ class MediaTransport {
       // Start DTLS handshake (don't require remote fingerprints for backwards compat)
       await _dtlsTransport.start(requireRemoteFingerprints: false);
     } catch (e) {
-      _logMedia.fine('[$debugLabel] DTLS handshake failed: $e');
+      if (kWebRtcLog) _logMedia.fine('[$debugLabel] DTLS handshake failed: $e');
       _setState(TransportState.failed);
       rethrow;
     }
@@ -257,7 +257,7 @@ class MediaTransport {
   /// Set transport state
   void _setState(TransportState newState) {
     if (_state != newState) {
-      _logMedia.fine('[$debugLabel] State: $_state -> $newState');
+      if (kWebRtcLog) _logMedia.fine('[$debugLabel] State: $_state -> $newState');
       _state = newState;
       if (!_stateController.isClosed) {
         _stateController.add(newState);
@@ -317,18 +317,18 @@ class IceToDtlsAdapter implements dtls_ctx.DtlsTransport {
 
         if (firstByte >= 20 && firstByte <= 63) {
           // DTLS packet - forward to DTLS transport
-          _logDemux.fine(
+          if (kWebRtcLog) _logDemux.fine(
               ' DTLS packet received: ${data.length} bytes, firstByte=$firstByte');
           _receiveController.add(data);
         } else if (firstByte >= 128 && firstByte <= 191) {
           // RTP/RTCP packet (SRTP encrypted) - bypass DTLS
           // These need SRTP decryption, not DTLS decryption
-          _logDemux.fine(
+          if (kWebRtcLog) _logDemux.fine(
               ' SRTP packet received: ${data.length} bytes, firstByte=$firstByte');
           _srtpController.add(data);
         } else {
           // Unknown packet type - forward to DTLS as fallback
-          _logDemux.fine(
+          if (kWebRtcLog) _logDemux.fine(
               ' Unknown packet type: ${data.length} bytes, firstByte=$firstByte');
           _receiveController.add(data);
         }
@@ -344,7 +344,7 @@ class IceToDtlsAdapter implements dtls_ctx.DtlsTransport {
     if (!_isOpen) {
       throw StateError('Transport is closed');
     }
-    _logDemux.fine(
+    if (kWebRtcLog) _logDemux.fine(
         ' Sending DTLS packet: ${data.length} bytes, firstByte=${data.isNotEmpty ? data[0] : "empty"}');
     await iceConnection.send(data);
   }
@@ -571,7 +571,7 @@ class IntegratedTransport {
 
   /// Handle ICE transport state changes
   void _handleIceStateChange(RtcIceConnectionState iceState) async {
-    _log.fine('[INTEGRATED:$debugLabel] ICE state: $iceState');
+    if (kWebRtcLog) _log.fine('[INTEGRATED:$debugLabel] ICE state: $iceState');
     switch (iceState) {
       case RtcIceConnectionState.new_:
         _setState(TransportState.new_);
@@ -585,7 +585,7 @@ class IntegratedTransport {
       case RtcIceConnectionState.connected:
       case RtcIceConnectionState.completed:
         // Start DTLS handshake when ICE is connected
-        _log.fine('[INTEGRATED:$debugLabel] Starting DTLS handshake');
+        if (kWebRtcLog) _log.fine('[INTEGRATED:$debugLabel] Starting DTLS handshake');
         await _startDtlsHandshake();
         break;
       case RtcIceConnectionState.failed:
@@ -602,13 +602,13 @@ class IntegratedTransport {
 
   /// Handle DTLS transport state changes
   void _handleDtlsStateChange(rtc.RtcDtlsState dtlsState) async {
-    _log.fine('[INTEGRATED:$debugLabel] DTLS state: $dtlsState');
+    if (kWebRtcLog) _log.fine('[INTEGRATED:$debugLabel] DTLS state: $dtlsState');
     switch (dtlsState) {
       case rtc.RtcDtlsState.connecting:
         // Already in connecting state from ICE
         break;
       case rtc.RtcDtlsState.connected:
-        _log.fine('[$debugLabel] DTLS handshake complete');
+        if (kWebRtcLog) _log.fine('[$debugLabel] DTLS handshake complete');
         _setState(TransportState.connected);
         _effectiveDtlsRole = _dtlsTransport.effectiveRole;
         // Start SCTP for data channels (asynchronously)
@@ -628,7 +628,7 @@ class IntegratedTransport {
   /// Start DTLS handshake after ICE connection is established
   Future<void> _startDtlsHandshake() async {
     if (_dtlsStarted) {
-      _log.fine('[$debugLabel] DTLS already started, skipping');
+      if (kWebRtcLog) _log.fine('[$debugLabel] DTLS already started, skipping');
       return;
     }
     _dtlsStarted = true;
@@ -637,7 +637,7 @@ class IntegratedTransport {
       // Start DTLS handshake (don't require remote fingerprints for backwards compat)
       await _dtlsTransport.start(requireRemoteFingerprints: false);
     } catch (e) {
-      _log.fine('[$debugLabel] DTLS handshake failed: $e');
+      if (kWebRtcLog) _log.fine('[$debugLabel] DTLS handshake failed: $e');
       _setState(TransportState.failed);
       rethrow;
     }
@@ -705,15 +705,15 @@ class IntegratedTransport {
       // Following werift pattern: ICE controlling side initiates SCTP
       // This aligns with the common case where ICE controlling is also DTLS client,
       // but uses ICE role as the definitive signal (like werift does)
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$debugLabel] SCTP: dtlsRole=$_effectiveDtlsRole, iceControlling=${iceConnection.iceControlling}');
       if (iceConnection.iceControlling) {
         // ICE controlling initiates SCTP (like werift)
-        _log.fine('[$debugLabel] SCTP: initiating as ICE controlling');
+        if (kWebRtcLog) _log.fine('[$debugLabel] SCTP: initiating as ICE controlling');
         await sctpAssociation!.connect();
       } else {
         // ICE controlled waits for INIT from remote
-        _log.fine('[$debugLabel] SCTP: waiting for INIT (ICE controlled)');
+        if (kWebRtcLog) _log.fine('[$debugLabel] SCTP: waiting for INIT (ICE controlled)');
       }
     } catch (e) {
       // SCTP setup failed, but don't fail the whole transport
@@ -723,7 +723,7 @@ class IntegratedTransport {
 
   /// Initialize pending data channels after SCTP is established
   void _initializePendingDataChannels() {
-    _log.fine('[$debugLabel] _initializePendingDataChannels called, '
+    if (kWebRtcLog) _log.fine('[$debugLabel] _initializePendingDataChannels called, '
         'pending=${_pendingDataChannels.length}, '
         'manager=${dataChannelManager != null}');
     if (_pendingDataChannels.isEmpty || dataChannelManager == null) {
@@ -731,7 +731,7 @@ class IntegratedTransport {
     }
 
     for (final config in _pendingDataChannels) {
-      _log.fine('[$debugLabel] Creating real RTCDataChannel: ${config.label}');
+      if (kWebRtcLog) _log.fine('[$debugLabel] Creating real RTCDataChannel: ${config.label}');
       // Create the real channel now that SCTP is ready
       final realChannel = dataChannelManager!.createDataChannel(
         label: config.label,
@@ -741,10 +741,10 @@ class IntegratedTransport {
         maxPacketLifeTime: config.maxPacketLifeTime,
         priority: config.priority,
       );
-      _log.fine('[$debugLabel] Real channel created: $realChannel');
+      if (kWebRtcLog) _log.fine('[$debugLabel] Real channel created: $realChannel');
       // Wire up the proxy to the real channel
       config.proxy.initializeWithChannel(realChannel);
-      _log.fine('[$debugLabel] Proxy initialized');
+      if (kWebRtcLog) _log.fine('[$debugLabel] Proxy initialized');
     }
     _pendingDataChannels.clear();
   }

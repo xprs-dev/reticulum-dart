@@ -1,5 +1,6 @@
 /*
- * AES-256 in CBC mode over whole blocks, for the bytes of files.
+ * AES in CBC mode over whole blocks, for the bytes of files, and in counter
+ * mode for the packets of a direct lane (aes_gcm_io.dart).
  *
  * Plain Dart with the usual tables (FIPS 197, the four round tables), one
  * loop over 32-bit words. The general cipher of pointycastle does the same
@@ -56,19 +57,21 @@ bool _tables() {
   return true;
 }
 
-const int _rounds = 14;
-
-/// The round keys of [key] (32 bytes). Kept by a token: making them is as
-/// much work as two blocks.
+/// The round keys of an AES key (16 or 32 bytes). Kept by who uses it:
+/// making them is as much work as two blocks.
 class AesCbcKey {
   AesCbcKey(Uint8List key) : _enc = _expand(key);
   final Uint32List _enc;
+  late final int _rounds = _enc.length ~/ 4 - 1;
   late final Uint32List _dec = _invert(_enc);
 
   static Uint32List _expand(Uint8List k) {
-    if (k.length != 32 || !_ready) throw ArgumentError('AES-256 key must be 32 bytes');
-    final w = Uint32List(4 * (_rounds + 1));
-    for (var i = 0; i < 8; i++) {
+    final n = k.length ~/ 4; // words of key: 4 or 8
+    if ((k.length != 32 && k.length != 16) || !_ready) {
+      throw ArgumentError('an AES key is 16 or 32 bytes');
+    }
+    final w = Uint32List(4 * (n + 7));
+    for (var i = 0; i < n; i++) {
       w[i] = k[4 * i] << 24 | k[4 * i + 1] << 16 | k[4 * i + 2] << 8 | k[4 * i + 3];
     }
     int sub(int t) =>
@@ -77,25 +80,26 @@ class AesCbcKey {
         _s[t >> 8 & 0xFF] << 8 |
         _s[t & 0xFF];
     var rcon = 1;
-    for (var i = 8; i < w.length; i++) {
+    for (var i = n; i < w.length; i++) {
       var t = w[i - 1];
-      if (i & 7 == 0) {
+      if (i % n == 0) {
         t = sub((t << 8 & 0xFFFFFFFF) | t >> 24) ^ (rcon << 24);
-        rcon <<= 1;
-      } else if (i & 7 == 4) {
+        rcon = rcon << 1 ^ (rcon & 0x80 != 0 ? 0x11B : 0);
+      } else if (n == 8 && i % n == 4) {
         t = sub(t);
       }
-      w[i] = w[i - 8] ^ t;
+      w[i] = w[i - n] ^ t;
     }
     return w;
   }
 
   static Uint32List _invert(Uint32List e) {
+    final rounds = e.length ~/ 4 - 1;
     final d = Uint32List(e.length);
-    for (var r = 0; r <= _rounds; r++) {
+    for (var r = 0; r <= rounds; r++) {
       for (var c = 0; c < 4; c++) {
-        final t = e[4 * (_rounds - r) + c];
-        d[4 * r + c] = r == 0 || r == _rounds
+        final t = e[4 * (rounds - r) + c];
+        d[4 * r + c] = r == 0 || r == rounds
             ? t
             : _d0[_s[t >> 24]] ^
                 _d1[_s[t >> 16 & 0xFF]] ^
@@ -108,6 +112,7 @@ class AesCbcKey {
 
   /// [data] in whole blocks.
   Uint8List encrypt(Uint8List iv, Uint8List data) {
+    final last = 4 * _rounds;
     final out = Uint8List(data.length);
     final i = ByteData.sublistView(data), o = ByteData.sublistView(out);
     final v = ByteData.sublistView(iv), k = _enc, s = _s;
@@ -118,7 +123,7 @@ class AesCbcKey {
       var a = i.getUint32(at) ^ p0 ^ k[0], b = i.getUint32(at + 4) ^ p1 ^ k[1];
       var c = i.getUint32(at + 8) ^ p2 ^ k[2], d = i.getUint32(at + 12) ^ p3 ^ k[3];
       var n = 4;
-      for (; n < 4 * _rounds; n += 4) {
+      for (; n < last; n += 4) {
         final a1 = e0[a >> 24] ^ e1[b >> 16 & 255] ^ e2[c >> 8 & 255] ^ e3[d & 255] ^ k[n];
         final b1 = e0[b >> 24] ^ e1[c >> 16 & 255] ^ e2[d >> 8 & 255] ^ e3[a & 255] ^ k[n + 1];
         final c1 = e0[c >> 24] ^ e1[d >> 16 & 255] ^ e2[a >> 8 & 255] ^ e3[b & 255] ^ k[n + 2];
@@ -141,6 +146,7 @@ class AesCbcKey {
   }
 
   Uint8List decrypt(Uint8List iv, Uint8List data) {
+    final last = 4 * _rounds;
     final out = Uint8List(data.length);
     final i = ByteData.sublistView(data), o = ByteData.sublistView(out);
     final v = ByteData.sublistView(iv), k = _dec, s = _si;
@@ -152,7 +158,7 @@ class AesCbcKey {
       final q2 = i.getUint32(at + 8), q3 = i.getUint32(at + 12);
       var a = q0 ^ k[0], b = q1 ^ k[1], c = q2 ^ k[2], d = q3 ^ k[3];
       var n = 4;
-      for (; n < 4 * _rounds; n += 4) {
+      for (; n < last; n += 4) {
         final a1 = d0[a >> 24] ^ d1[d >> 16 & 255] ^ d2[c >> 8 & 255] ^ d3[b & 255] ^ k[n];
         final b1 = d0[b >> 24] ^ d1[a >> 16 & 255] ^ d2[d >> 8 & 255] ^ d3[c & 255] ^ k[n + 1];
         final c1 = d0[c >> 24] ^ d1[b >> 16 & 255] ^ d2[a >> 8 & 255] ^ d3[d & 255] ^ k[n + 2];
@@ -170,6 +176,50 @@ class AesCbcKey {
       p1 = q1;
       p2 = q2;
       p3 = q3;
+    }
+    return out;
+  }
+
+  /// Counter mode (GCM's): the block [c0] [c1] [c2] [count], count going up,
+  /// is encrypted and laid over [data], whatever its length.
+  Uint8List counter(int c0, int c1, int c2, int count, Uint8List data) {
+    final last = 4 * _rounds;
+    final full = data.length & ~15;
+    final out = Uint8List(data.length);
+    final i = ByteData.sublistView(data), o = ByteData.sublistView(out);
+    final k = _enc, s = _s;
+    final e0 = _e0, e1 = _e1, e2 = _e2, e3 = _e3;
+    final k0 = c0 ^ k[0], k1 = c1 ^ k[1], k2 = c2 ^ k[2], k3 = k[3];
+    for (var at = 0; at < data.length; at += 16) {
+      var a = k0, b = k1, c = k2, d = count ^ k3;
+      count = (count + 1) & 0xFFFFFFFF;
+      var n = 4;
+      for (; n < last; n += 4) {
+        final a1 = e0[a >> 24] ^ e1[b >> 16 & 255] ^ e2[c >> 8 & 255] ^ e3[d & 255] ^ k[n];
+        final b1 = e0[b >> 24] ^ e1[c >> 16 & 255] ^ e2[d >> 8 & 255] ^ e3[a & 255] ^ k[n + 1];
+        final c1 = e0[c >> 24] ^ e1[d >> 16 & 255] ^ e2[a >> 8 & 255] ^ e3[b & 255] ^ k[n + 2];
+        d = e0[d >> 24] ^ e1[a >> 16 & 255] ^ e2[b >> 8 & 255] ^ e3[c & 255] ^ k[n + 3];
+        a = a1;
+        b = b1;
+        c = c1;
+      }
+      final w0 = (s[a >> 24] << 24 | s[b >> 16 & 255] << 16 | s[c >> 8 & 255] << 8 | s[d & 255]) ^ k[n];
+      final w1 = (s[b >> 24] << 24 | s[c >> 16 & 255] << 16 | s[d >> 8 & 255] << 8 | s[a & 255]) ^ k[n + 1];
+      final w2 = (s[c >> 24] << 24 | s[d >> 16 & 255] << 16 | s[a >> 8 & 255] << 8 | s[b & 255]) ^ k[n + 2];
+      final w3 = (s[d >> 24] << 24 | s[a >> 16 & 255] << 16 | s[b >> 8 & 255] << 8 | s[c & 255]) ^ k[n + 3];
+      if (at < full) {
+        o
+          ..setUint32(at, i.getUint32(at) ^ w0)
+          ..setUint32(at + 4, i.getUint32(at + 4) ^ w1)
+          ..setUint32(at + 8, i.getUint32(at + 8) ^ w2)
+          ..setUint32(at + 12, i.getUint32(at + 12) ^ w3);
+      } else {
+        final w = [w0, w1, w2, w3];
+        for (var x = at; x < data.length; x++) {
+          final y = x - at;
+          out[x] = data[x] ^ (w[y >> 2] >> (24 - 8 * (y & 3)) & 255);
+        }
+      }
     }
     return out;
   }

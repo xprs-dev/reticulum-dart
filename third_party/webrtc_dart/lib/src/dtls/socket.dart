@@ -170,7 +170,7 @@ abstract class DtlsSocket {
 
     if (srtpContext.profile == null) {
       // No SRTP profile negotiated - this is OK for data-only connections
-      _log.fine('No SRTP profile negotiated, skipping key export');
+      if (kWebRtcLog) _log.fine('No SRTP profile negotiated, skipping key export');
       return;
     }
 
@@ -192,10 +192,10 @@ abstract class DtlsSocket {
     // Extract individual keys from keying material
     srtpContext.extractKeys(keyingMaterial, cipherContext.isClient);
 
-    _log.fine('Exported SRTP keys for profile ${srtpContext.profile}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine('Exported SRTP keys for profile ${srtpContext.profile}');
+    if (kWebRtcLog) _log.fine(
         'Local key: ${srtpContext.localMasterKey?.length} bytes, salt: ${srtpContext.localMasterSalt?.length} bytes');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Remote key: ${srtpContext.remoteMasterKey?.length} bytes, salt: ${srtpContext.remoteMasterSalt?.length} bytes');
   }
 }

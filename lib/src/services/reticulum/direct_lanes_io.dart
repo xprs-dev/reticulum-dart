@@ -8,8 +8,10 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:webrtc_dart/cipher.dart';
 import 'package:webrtc_dart/webrtc_dart.dart';
 
+import 'aes_gcm_io.dart';
 import 'direct_lanes.dart';
 import 'rns_packet.dart';
 import 'rns_transport.dart';
@@ -18,8 +20,10 @@ DirectLanes? createDirectLanes(DirectLaneEvents events, List<String> stun,
         void Function(String)? log) =>
     _Lanes(events, stun, log);
 
-/// The largest Reticulum packet a lane carries in one message.
-const int _laneMtu = 16384;
+/// The largest Reticulum packet a lane carries in one message. As on a
+/// hub's TCP: a piece is asked for part by part, and with small parts most of
+/// the time on a long way went into asking.
+const int _laneMtu = kRnsLinkMtuMax;
 
 class _Lane implements RnsInterface {
   _Lane(this.id, this.offered, this._send);
@@ -211,6 +215,7 @@ class _Lanes implements DirectLanes {
 void _workerMain((SendPort, List<String>) a) {
   final (out, stun) = a;
   final conns = <String, _Conn>{};
+  CryptoConfig.custom = TableAesGcm.new;
   runZonedGuarded(() {
     final inbox = ReceivePort();
     out.send(inbox.sendPort);
@@ -297,6 +302,9 @@ class _Conn {
         await gathered.timeout(const Duration(milliseconds: 1200),
             onTimeout: () => IceGatheringState.complete);
       }
+      // The end of the gathering is said before its last find is handed on:
+      // on a device with one network that was its address outside.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
       if (_ended) return;
       if (found.isEmpty) return end('no address to give');
       out.send(['signal', id, _pack(mine.sdp, found), _t.elapsedMilliseconds]);

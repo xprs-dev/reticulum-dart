@@ -173,11 +173,11 @@ class RtcIceTransport {
         (remoteUsername != remoteParameters.usernameFragment ||
             remotePassword != remoteParameters.password)) {
       if (_renominating) {
-        _log.fine('$_debugLabel: renomination with new params');
+        if (kWebRtcLog) _log.fine('$_debugLabel: renomination with new params');
         // Note: resetNominatedPair not implemented - renomination handled by ICE restart
         _renominating = false;
       } else {
-        _log.fine('$_debugLabel: restart with new params');
+        if (kWebRtcLog) _log.fine('$_debugLabel: restart with new params');
         restart();
       }
     }
@@ -299,7 +299,7 @@ class RtcIceTransport {
   /// Set state and emit event
   void _setState(RtcIceConnectionState state) {
     if (state != _state) {
-      _log.fine('$_debugLabel: state change $_state -> $state');
+      if (kWebRtcLog) _log.fine('$_debugLabel: state change $_state -> $state');
       _state = state;
       if (!_stateController.isClosed) {
         _stateController.add(state);

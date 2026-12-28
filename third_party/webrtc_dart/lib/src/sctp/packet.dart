@@ -149,22 +149,26 @@ class SctpPacket {
     return _crc32c(copy);
   }
 
+  /// The reflected Castagnoli polynomial, a byte at a time.
+  static final Uint32List _crcTable = () {
+    final t = Uint32List(256);
+    for (var i = 0; i < 256; i++) {
+      var c = i;
+      for (var b = 0; b < 8; b++) {
+        c = c & 1 != 0 ? (c >> 1) ^ 0x82F63B78 : c >> 1;
+      }
+      t[i] = c;
+    }
+    return t;
+  }();
+
   /// CRC32c calculation (Castagnoli polynomial, reflected)
   /// RFC 4960 Appendix B
   static int _crc32c(Uint8List data) {
-    // Reflected Castagnoli polynomial
-    const polynomial = 0x82F63B78;
+    final t = _crcTable;
     var crc = 0xFFFFFFFF;
-
-    for (final byte in data) {
-      crc ^= byte;
-      for (var i = 0; i < 8; i++) {
-        if (crc & 1 != 0) {
-          crc = (crc >> 1) ^ polynomial;
-        } else {
-          crc = crc >> 1;
-        }
-      }
+    for (var i = 0; i < data.length; i++) {
+      crc = t[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
     }
 
     return crc ^ 0xFFFFFFFF;

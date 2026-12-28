@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -386,7 +387,7 @@ class IceConnectionImpl implements IceConnection {
   void _setState(IceState newState) {
     if (_state != newState) {
       final labelStr = debugLabel.isNotEmpty ? ':$debugLabel' : '';
-      _log.fine('$labelStr State: $_state -> $newState');
+      if (kWebRtcLog) _log.fine('$labelStr State: $_state -> $newState');
       _state = newState;
       _stateController.add(newState);
 
@@ -406,7 +407,7 @@ class IceConnectionImpl implements IceConnection {
     _remoteIsLite = iceLite;
     _remoteUsername = usernameFragment;
     _remotePassword = password;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] setRemoteParams: iceLite=$iceLite, ufrag=$usernameFragment, pwd=${password.substring(0, 8)}...');
   }
 
@@ -435,7 +436,7 @@ class IceConnectionImpl implements IceConnection {
       // In relay-only mode, skip host and STUN candidates
       // Just gather relay (TURN) candidates
       if (options.relayOnly) {
-        _log.fine('[ICE] Relay-only mode: skipping host and STUN candidates');
+        if (kWebRtcLog) _log.fine('[ICE] Relay-only mode: skipping host and STUN candidates');
 
         // Gather relay candidates via TURN
         if (options.turnServer != null &&
@@ -443,7 +444,7 @@ class IceConnectionImpl implements IceConnection {
             options.turnPassword != null) {
           await _gatherRelayCandidates();
         } else {
-          _log.fine('[ICE] Relay-only mode but no TURN server configured!');
+          if (kWebRtcLog) _log.fine('[ICE] Relay-only mode but no TURN server configured!');
         }
       } else {
         // Normal mode: gather host, STUN, and TURN candidates
@@ -514,13 +515,13 @@ class IceConnectionImpl implements IceConnection {
 
         // Gather server reflexive candidates via STUN
         if (options.stunServer != null) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] Gathering reflexive candidates from STUN server: ${options.stunServer}');
           await _gatherReflexiveCandidates();
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] Finished STUN gathering, local candidates: ${_localCandidates.length}');
         } else {
-          _log.fine(' No STUN server configured');
+          if (kWebRtcLog) _log.fine(' No STUN server configured');
         }
 
         // Gather relay candidates via TURN
@@ -545,32 +546,32 @@ class IceConnectionImpl implements IceConnection {
     if (options.stunServer == null) return;
 
     final (stunHost, stunPort) = options.stunServer!;
-    _log.fine(' STUN: Resolving $stunHost:$stunPort');
+    if (kWebRtcLog) _log.fine(' STUN: Resolving $stunHost:$stunPort');
 
     // Resolve STUN server address
     List<InternetAddress> stunAddresses;
     try {
       stunAddresses = await InternetAddress.lookup(stunHost);
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] STUN: Resolved to ${stunAddresses.map((a) => a.address).toList()}');
     } catch (e) {
       // DNS resolution failed, skip reflexive candidate gathering
-      _log.fine(' STUN: DNS resolution failed: $e');
+      if (kWebRtcLog) _log.fine(' STUN: DNS resolution failed: $e');
       return;
     }
 
     if (stunAddresses.isEmpty) {
-      _log.fine(' STUN: No addresses found');
+      if (kWebRtcLog) _log.fine(' STUN: No addresses found');
       return;
     }
 
     final stunAddress = stunAddresses.first;
-    _log.fine(' STUN: Using address ${stunAddress.address}');
+    if (kWebRtcLog) _log.fine(' STUN: Using address ${stunAddress.address}');
 
     // Create a copy to avoid concurrent modification
     final hostCandidates =
         _localCandidates.where((c) => c.type == 'host').toList();
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] STUN: Found ${hostCandidates.length} host candidates to probe');
 
     // Try to get reflexive candidates for each host candidate
@@ -579,17 +580,17 @@ class IceConnectionImpl implements IceConnection {
       // Skip IPv6 candidates - STUN servers typically only support IPv4
       // and sending from IPv6 sockets often fails on misconfigured networks
       if (hostCandidate.host.contains(':')) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] STUN: Skipping IPv6 candidate ${hostCandidate.host}:${hostCandidate.port}');
         continue;
       }
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] STUN: Probing from ${hostCandidate.host}:${hostCandidate.port}');
       try {
         final socket = _sockets[hostCandidate.foundation];
         if (socket == null) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] STUN: No socket for foundation ${hostCandidate.foundation}');
           continue;
         }
@@ -606,11 +607,11 @@ class IceConnectionImpl implements IceConnection {
         _pendingStunTransactions[tid] = completer;
 
         // Send binding request directly via socket
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] STUN: Sending binding request to ${stunAddress.address}:$stunPort (tid=$tid)');
         final bytes = request.toBytes();
         if (!_trySendDatagram(socket, bytes, stunAddress, stunPort)) {
-          _log.fine('[ICE] STUN: Send failed for ${hostCandidate.host}');
+          if (kWebRtcLog) _log.fine('[ICE] STUN: Send failed for ${hostCandidate.host}');
           _pendingStunTransactions.remove(tid);
           continue;
         }
@@ -629,19 +630,19 @@ class IceConnectionImpl implements IceConnection {
           _pendingStunTransactions.remove(tid);
           rethrow;
         }
-        _log.fine(' STUN: Got response class=${response.messageClass}');
+        if (kWebRtcLog) _log.fine(' STUN: Got response class=${response.messageClass}');
 
         // Extract mapped address from response
         if (response.messageClass == StunClass.successResponse) {
           final xorMapped =
               response.getAttribute(StunAttributeType.xorMappedAddress);
           final mapped = response.getAttribute(StunAttributeType.mappedAddress);
-          _log.fine(' STUN: xorMapped=$xorMapped, mapped=$mapped');
+          if (kWebRtcLog) _log.fine(' STUN: xorMapped=$xorMapped, mapped=$mapped');
 
           final address = xorMapped ?? mapped;
           if (address != null) {
             final (mappedHost, mappedPort) = address as (String, int);
-            _log.fine(' STUN: Got reflexive address $mappedHost:$mappedPort');
+            if (kWebRtcLog) _log.fine(' STUN: Got reflexive address $mappedHost:$mappedPort');
 
             // Create server reflexive candidate
             final foundation =
@@ -682,7 +683,7 @@ class IceConnectionImpl implements IceConnection {
         }
       } catch (e) {
         // Failed to get reflexive candidate for this host, continue
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] STUN: Failed for ${hostCandidate.host}:${hostCandidate.port}: $e');
         continue;
       }
@@ -698,7 +699,7 @@ class IceConnectionImpl implements IceConnection {
     }
 
     try {
-      _log.fine('[ICE] Connecting to TURN server: ${options.turnServer}');
+      if (kWebRtcLog) _log.fine('[ICE] Connecting to TURN server: ${options.turnServer}');
 
       // Create TURN client
       _turnClient = TurnClient(
@@ -710,17 +711,17 @@ class IceConnectionImpl implements IceConnection {
 
       // Connect and allocate
       await _turnClient!.connect();
-      _log.fine('[ICE] TURN allocation successful');
+      if (kWebRtcLog) _log.fine('[ICE] TURN allocation successful');
 
       final allocation = _turnClient!.allocation;
       if (allocation == null) {
-        _log.fine('[ICE] TURN allocation returned null');
+        if (kWebRtcLog) _log.fine('[ICE] TURN allocation returned null');
         return;
       }
 
       // Get relayed address from allocation
       final (relayHost, relayPort) = allocation.relayedAddress;
-      _log.fine('[ICE] TURN relayed address: $relayHost:$relayPort');
+      if (kWebRtcLog) _log.fine('[ICE] TURN relayed address: $relayHost:$relayPort');
 
       // Get base candidate info from host candidate if available,
       // otherwise use the mapped address from TURN or empty values
@@ -780,7 +781,7 @@ class IceConnectionImpl implements IceConnection {
     } catch (e, st) {
       // Failed to get relay candidate, log and continue without it
       _log.warning('[ICE] TURN allocation failed: $e');
-      _log.fine('[ICE] TURN allocation stack trace: $st');
+      if (kWebRtcLog) _log.fine('[ICE] TURN allocation stack trace: $st');
       _turnClient = null;
     }
   }
@@ -891,7 +892,7 @@ class IceConnectionImpl implements IceConnection {
     }
 
     if (localHost == null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] No matching local address for TCP active candidate (need ${remoteIsV4 ? 'IPv4' : 'IPv6'})');
       return;
     }
@@ -919,7 +920,7 @@ class IceConnectionImpl implements IceConnection {
 
     if (!exists) {
       _localCandidates.add(activeCandidate);
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] Generated TCP active candidate: ${activeCandidate.host}:${activeCandidate.port} tcptype=active');
     }
   }
@@ -935,7 +936,7 @@ class IceConnectionImpl implements IceConnection {
     }
 
     // Non-STUN data - deliver to application layer
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Delivering ${data.length} bytes of TURN-relayed data to application');
     _dataController.add(data);
   }
@@ -946,13 +947,13 @@ class IceConnectionImpl implements IceConnection {
       await gatherCandidates();
     }
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] connect() called, local candidates: ${_localCandidates.length}, remote candidates: ${_remoteCandidates.length}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Local candidates: ${_localCandidates.map((c) => '${c.type}:${c.host}:${c.port}').join(', ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Remote candidates: ${_remoteCandidates.map((c) => '${c.type}:${c.host}:${c.port}').join(', ')}');
-    _log.fine(' Check list size: ${_checkList.length}');
+    if (kWebRtcLog) _log.fine(' Check list size: ${_checkList.length}');
 
     // Transition to checking state before performing checks
     _setState(IceState.checking);
@@ -969,7 +970,7 @@ class IceConnectionImpl implements IceConnection {
     // In trickle ICE, checklist may be empty initially
     // Don't fail immediately - wait for candidates to arrive
     if (_checkList.isEmpty) {
-      _log.fine('$labelStr Check list is EMPTY');
+      if (kWebRtcLog) _log.fine('$labelStr Check list is EMPTY');
       if (_remoteCandidatesEnd) {
         // Only fail if we know no more candidates are coming
         _setState(IceState.failed);
@@ -978,10 +979,10 @@ class IceConnectionImpl implements IceConnection {
       return;
     }
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '$labelStr Starting connectivity checks with ${_checkList.length} pairs');
     for (final pair in _checkList) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '$labelStr   - ${pair.localCandidate.host}:${pair.localCandidate.port} -> ${pair.remoteCandidate.host}:${pair.remoteCandidate.port}');
     }
 
@@ -1012,12 +1013,12 @@ class IceConnectionImpl implements IceConnection {
           '${pair.localCandidate.host}:${pair.localCandidate.port}';
       final remoteAddr =
           '${pair.remoteCandidate.host}:${pair.remoteCandidate.port}';
-      _log.fine('$labelStr Starting check: $localAddr -> $remoteAddr');
+      if (kWebRtcLog) _log.fine('$labelStr Starting check: $localAddr -> $remoteAddr');
 
       // Mark as in-progress and start check WITHOUT awaiting
       pair.updateState(CandidatePairState.inProgress);
       final checkFuture = _performConnectivityCheck(pair).then((success) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '$labelStr Check result for $localAddr -> $remoteAddr: ${success ? 'SUCCESS' : 'FAILED'}');
 
         if (success) {
@@ -1030,7 +1031,7 @@ class IceConnectionImpl implements IceConnection {
         }
       }).catchError((e, stack) {
         // Catch any errors from connectivity check (e.g., socket errors)
-        _log.fine('$labelStr Check error for $localAddr -> $remoteAddr: $e');
+        if (kWebRtcLog) _log.fine('$labelStr Check error for $localAddr -> $remoteAddr: $e');
         pair.updateState(CandidatePairState.failed);
       });
       inProgressChecks.add(checkFuture);
@@ -1045,7 +1046,7 @@ class IceConnectionImpl implements IceConnection {
       successPair = await successCompleter.future.timeout(
         maxCheckTime,
         onTimeout: () {
-          _log.fine('$labelStr Connectivity checks timed out');
+          if (kWebRtcLog) _log.fine('$labelStr Connectivity checks timed out');
           throw TimeoutException('ICE connectivity checks timed out');
         },
       );
@@ -1055,7 +1056,7 @@ class IceConnectionImpl implements IceConnection {
     }
 
     if (successPair != null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE$labelStr] Check succeeded: ${successPair.localCandidate.host}:${successPair.localCandidate.port} -> ${successPair.remoteCandidate.host}:${successPair.remoteCandidate.port}');
 
       // Transition to connected
@@ -1074,23 +1075,45 @@ class IceConnectionImpl implements IceConnection {
     // connection is in use, whatever became of our own checks.
   }
 
+  final Map<RawDatagramSocket, Queue<(Uint8List, InternetAddress, int)>>
+      _waiting = {};
+
+  /// The system takes more on [socket].
+  void _sendWaiting(RawDatagramSocket socket) {
+    final q = _waiting[socket];
+    if (q == null) return;
+    while (q.isNotEmpty) {
+      final (data, address, port) = q.first;
+      try {
+        if (socket.send(data, address, port) == 0) {
+          socket.writeEventsEnabled = true;
+          return;
+        }
+      } catch (_) {
+        // Nowhere to go for this one.
+      }
+      q.removeFirst();
+    }
+  }
+
   /// Set up socket listener for incoming data
   void _setupSocketListener(RawDatagramSocket socket) {
     socket.listen(
       (event) {
+        if (event == RawSocketEvent.write) _sendWaiting(socket);
         if (event == RawSocketEvent.read) {
           final datagram = socket.receive();
           if (datagram != null) {
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[ICE] Socket received ${datagram.data.length} bytes from ${datagram.address.address}:${datagram.port}');
             try {
               _handleIncomingData(
                   datagram.data, datagram.address, datagram.port, socket);
             } on SocketException catch (e) {
               // Can happen when sending STUN response to unreachable address
-              _log.fine('[ICE] Socket error handling incoming data: $e');
+              if (kWebRtcLog) _log.fine('[ICE] Socket error handling incoming data: $e');
             } catch (e) {
-              _log.fine('[ICE] Error handling incoming data: $e');
+              if (kWebRtcLog) _log.fine('[ICE] Error handling incoming data: $e');
             }
           }
         }
@@ -1098,7 +1121,7 @@ class IceConnectionImpl implements IceConnection {
       onError: (error, stackTrace) {
         // Socket errors (e.g., EHOSTDOWN, ENETUNREACH) can be delivered
         // asynchronously through the stream's error channel
-        _log.fine('[ICE] Socket stream error: $error');
+        if (kWebRtcLog) _log.fine('[ICE] Socket stream error: $error');
       },
     );
   }
@@ -1108,7 +1131,7 @@ class IceConnectionImpl implements IceConnection {
       Uint8List data, InternetAddress address, int port, RawDatagramSocket receivingSocket) {
     // Debug: log first byte of every packet
     final firstByte = data.isNotEmpty ? data[0] : -1;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Received packet: ${data.length} bytes, firstByte=0x${firstByte.toRadixString(16).padLeft(2, '0')} from ${address.address}:$port');
 
     // Check if this is a STUN message
@@ -1117,9 +1140,11 @@ class IceConnectionImpl implements IceConnection {
       return;
     }
 
+    _follow(address.address, port, receivingSocket);
+
     // Non-STUN data - deliver to application layer
     // This would be DTLS data in a real WebRTC connection
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Delivering ${data.length} bytes of non-STUN data (firstByte=0x${firstByte.toRadixString(16).padLeft(2, '0')}) to application');
     _dataController.add(data);
   }
@@ -1133,12 +1158,12 @@ class IceConnectionImpl implements IceConnection {
     try {
       final message = parseStunMessage(data);
       if (message == null) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Failed to parse STUN message from ${address.address}:$port');
         return; // Invalid STUN message
       }
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Received STUN ${message.messageClass} from ${address.address}:$port');
 
       // Check if this is a response to a pending transaction
@@ -1147,18 +1172,18 @@ class IceConnectionImpl implements IceConnection {
         final tid = message.transactionIdHex;
         final completer = _pendingStunTransactions.remove(tid);
         if (completer != null && !completer.isCompleted) {
-          _log.fine(' STUN response matched pending transaction');
+          if (kWebRtcLog) _log.fine(' STUN response matched pending transaction');
           completer.complete(message);
         } else {
-          _log.fine(' STUN response for unknown transaction: $tid');
+          if (kWebRtcLog) _log.fine(' STUN response for unknown transaction: $tid');
         }
       } else if (message.messageClass == StunClass.request) {
         // Handle incoming STUN requests (binding requests from remote peer)
-        _log.fine(' Processing incoming STUN binding request');
+        if (kWebRtcLog) _log.fine(' Processing incoming STUN binding request');
         _handleStunRequest(message, address, port, receivingSocket: receivingSocket);
       }
     } catch (e) {
-      _log.fine(' Error handling STUN message: $e');
+      if (kWebRtcLog) _log.fine(' Error handling STUN message: $e');
     }
   }
 
@@ -1179,7 +1204,7 @@ class IceConnectionImpl implements IceConnection {
     // Extract USERNAME to see which credentials Ring expects
     final usernameAttr = request.getAttribute(StunAttributeType.username);
     final usernameStr = usernameAttr is String ? usernameAttr : null;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Incoming STUN request from ${address.address}:$port - '
         'USE_CANDIDATE=$hasUseCandidate, ICE_CONTROLLING=$hasIceControlling, '
         'ICE_CONTROLLED=$hasIceControlled, tid=${request.transactionIdHex}, '
@@ -1187,7 +1212,7 @@ class IceConnectionImpl implements IceConnection {
 
     // RFC 8445 Section 7.2.1: Queue early checks if check list isn't ready
     if (_checkList.isEmpty && !_earlyChecksDone) {
-      _log.fine('[ICE] Queueing early check from ${address.address}:$port '
+      if (kWebRtcLog) _log.fine('[ICE] Queueing early check from ${address.address}:$port '
           '(check list not ready, ${_earlyChecks.length + 1} queued)');
       _earlyChecks.add(_EarlyCheck(request, address, port, receivingSocket: receivingSocket));
       return;
@@ -1206,7 +1231,7 @@ class IceConnectionImpl implements IceConnection {
     );
 
     // Add XOR-MAPPED-ADDRESS with the source address/port
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Creating response with XOR-MAPPED-ADDRESS: (${address.address}, $port)');
     response.setAttribute(
       StunAttributeType.xorMappedAddress,
@@ -1217,7 +1242,7 @@ class IceConnectionImpl implements IceConnection {
     // For ICE, responses use the local password (which is the remote's perspective)
     // Note: werift always adds MESSAGE-INTEGRITY regardless of whether request had it
     if (_localPassword.isNotEmpty) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Using password for MESSAGE-INTEGRITY: ${_localPassword.substring(0, 8)}... (ufrag=${_localUsername.substring(0, 4)})');
       final passwordBytes = Uint8List.fromList(_localPassword.codeUnits);
       response.addMessageIntegrity(passwordBytes);
@@ -1256,16 +1281,16 @@ class IceConnectionImpl implements IceConnection {
     }
 
     if (sendSocket != null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] STUN response: ${responseBytes.length} bytes, tid=${response.transactionIdHex}, '
           'local port=${sendSocket.port}, hex=$hexPreview');
       if (_trySendDatagram(sendSocket, responseBytes, address, port)) {
-        _log.fine(' Sent STUN response to ${address.address}:$port');
+        if (kWebRtcLog) _log.fine(' Sent STUN response to ${address.address}:$port');
       } else {
-        _log.fine(' Failed to send STUN response to ${address.address}:$port');
+        if (kWebRtcLog) _log.fine(' Failed to send STUN response to ${address.address}:$port');
       }
     } else {
-      _log.fine(' No socket available to send STUN response');
+      if (kWebRtcLog) _log.fine(' No socket available to send STUN response');
     }
   }
 
@@ -1313,7 +1338,7 @@ class IceConnectionImpl implements IceConnection {
       return true;
     }
 
-    _log.fine('[ICE] Role conflict detected: we are '
+    if (kWebRtcLog) _log.fine('[ICE] Role conflict detected: we are '
         '${_iceControlling ? "controlling" : "controlled"}, '
         'remote is ${remoteIsControlling ? "controlling" : "controlled"}');
 
@@ -1324,14 +1349,14 @@ class IceConnectionImpl implements IceConnection {
       // We are controlling, remote also thinks they're controlling
       if (theirTieBreaker >= _tieBreaker) {
         // Remote wins - we switch to controlled
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Tie-breaker: remote wins ($theirTieBreaker >= $_tieBreaker), '
             'switching to controlled');
         _iceControlling = false;
         return true; // Continue processing
       } else {
         // We win - send 487 error response
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Tie-breaker: we win ($_tieBreaker > $theirTieBreaker), '
             'sending 487 Role Conflict');
         _send487RoleConflict(request, address, port, receivingSocket: receivingSocket);
@@ -1341,14 +1366,14 @@ class IceConnectionImpl implements IceConnection {
       // We are controlled, remote also thinks they're controlled
       if (theirTieBreaker >= _tieBreaker) {
         // Remote wins - they should be controlled, we switch to controlling
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Tie-breaker: remote wins ($theirTieBreaker >= $_tieBreaker), '
             'switching to controlling');
         _iceControlling = true;
         return true; // Continue processing
       } else {
         // We win - we should be controlled, send 487 error response
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Tie-breaker: we win ($_tieBreaker > $theirTieBreaker), '
             'sending 487 Role Conflict');
         _send487RoleConflict(request, address, port, receivingSocket: receivingSocket);
@@ -1397,7 +1422,7 @@ class IceConnectionImpl implements IceConnection {
     if (sendSocket != null) {
       final responseBytes = response.toBytes();
       sendSocket.send(responseBytes, address, port);
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Sent 487 Role Conflict response to ${address.address}:$port');
     }
   }
@@ -1412,10 +1437,10 @@ class IceConnectionImpl implements IceConnection {
       return;
     }
 
-    _log.fine('[ICE] Processing ${_earlyChecks.length} early checks');
+    if (kWebRtcLog) _log.fine('[ICE] Processing ${_earlyChecks.length} early checks');
 
     for (final check in _earlyChecks) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Replaying early check from ${check.address.address}:${check.port}');
       // Process the check now that check list is ready
       // Skip the early check queue logic since we're already processing
@@ -1438,7 +1463,7 @@ class IceConnectionImpl implements IceConnection {
           pair.remoteCandidate.port == remotePort) {
         // Mark this pair as succeeded (we received a valid check and responded)
         if (pair.state != CandidatePairState.succeeded) {
-          _log.fine(' Triggered check succeeded for $remoteHost:$remotePort');
+          if (kWebRtcLog) _log.fine(' Triggered check succeeded for $remoteHost:$remotePort');
           pair.updateState(CandidatePairState.succeeded);
 
           // First successful pair transitions to connected
@@ -1459,7 +1484,7 @@ class IceConnectionImpl implements IceConnection {
     // No matching pair found - create peer reflexive candidate (RFC 5245 Section 7.2.1.3)
     // This handles the case where remote candidate was added with mDNS hostname (.local)
     // but binding request arrives from actual IP address
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Creating peer reflexive candidate for $remoteHost:$remotePort');
 
     // Create peer reflexive remote candidate
@@ -1489,7 +1514,7 @@ class IceConnectionImpl implements IceConnection {
       _checkList.add(pair);
 
       // Mark this new pair as succeeded immediately
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Triggered check succeeded for prflx $remoteHost:$remotePort');
       pair.updateState(CandidatePairState.succeeded);
 
@@ -1504,6 +1529,29 @@ class IceConnectionImpl implements IceConnection {
         _setState(IceState.completed);
       }
       return; // Only need one pair
+    }
+  }
+
+  /// The controlled side answers on the way the other side uses. Each takes
+  /// the first way it sees working, and with several addresses that need not
+  /// be the same one: the handshake went one way, its answer another, and a
+  /// router in between let one of them not in.
+  void _follow(String host, int port, RawDatagramSocket socket) {
+    final used = _nominated;
+    if (_iceControlling || used == null) return;
+    if (used.remoteCandidate.host == host &&
+        used.remoteCandidate.port == port &&
+        identical(_sockets[used.localCandidate.foundation], socket)) {
+      return;
+    }
+    for (final pair in _checkList) {
+      if (pair.remoteCandidate.host == host &&
+          pair.remoteCandidate.port == port &&
+          identical(_sockets[pair.localCandidate.foundation], socket)) {
+        pair.updateState(CandidatePairState.succeeded);
+        _nominated = pair;
+        return;
+      }
     }
   }
 
@@ -1526,6 +1574,9 @@ class IceConnectionImpl implements IceConnection {
     return false;
   }
 
+  /// How long one pair is asked, over and over, before it counts as no way.
+  static const Duration _connectivityCheckFor = Duration(seconds: 12);
+
   /// Maximum retries for error responses (401/487)
   static const int _maxConnectivityCheckRetries = 3;
 
@@ -1538,7 +1589,7 @@ class IceConnectionImpl implements IceConnection {
       final localCandidate = pair.localCandidate;
       final remoteCandidate = pair.remoteCandidate;
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Checking ${localCandidate.host}:${localCandidate.port} -> ${remoteCandidate.host}:${remoteCandidate.port} (transport=${localCandidate.transport}, controlling: $_iceControlling)');
 
       // Check if this is a TCP candidate pair
@@ -1558,9 +1609,9 @@ class IceConnectionImpl implements IceConnection {
       if (!isRelay) {
         socket = _sockets[localCandidate.foundation];
         if (socket == null) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] ERROR: Socket not found for foundation ${localCandidate.foundation}');
-          _log.fine(' Available sockets: ${_sockets.keys.toList()}');
+          if (kWebRtcLog) _log.fine(' Available sockets: ${_sockets.keys.toList()}');
           return false;
         }
       }
@@ -1612,7 +1663,7 @@ class IceConnectionImpl implements IceConnection {
 
       // Send request - via TURN for relay candidates, direct for others
       final requestBytes = request.toBytes();
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE] Sending STUN request (${requestBytes.length} bytes) to ${remoteCandidate.host}:${remoteCandidate.port}'
           ' controlling=$_iceControlling USE_CANDIDATE=$_iceControlling');
 
@@ -1626,7 +1677,7 @@ class IceConnectionImpl implements IceConnection {
         final sendResult = _trySendDatagram(
             socket!, requestBytes, remoteAddr, remoteCandidate.port);
         if (!sendResult) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] Connectivity check send failed for '
               '${localCandidate.host} -> ${remoteCandidate.host}');
           _pendingStunTransactions.remove(tid);
@@ -1634,10 +1685,27 @@ class IceConnectionImpl implements IceConnection {
         }
       }
 
+      // Asked again until it is answered (RFC 8445 14.3, RFC 8489 6.2.1):
+      // the first ones are lost on the other side's router, which lets
+      // nothing in before its own device has sent something out.
+      var wait = const Duration(milliseconds: 200);
+      Timer? again;
+      void repeat() {
+        again = Timer(wait, () {
+          if (completer.isCompleted || _nominated != null || isRelay) return;
+          _trySendDatagram(
+              socket!, requestBytes, remoteAddr, remoteCandidate.port);
+          if (wait < const Duration(milliseconds: 1600)) wait *= 2;
+          repeat();
+        });
+      }
+
+      repeat();
+
       // Wait for response with timeout
       try {
         final response = await completer.future.timeout(
-          _options.stunTimeout,
+          _connectivityCheckFor,
           onTimeout: () {
             _pendingStunTransactions.remove(tid);
             throw TimeoutException('STUN connectivity check timed out');
@@ -1655,7 +1723,7 @@ class IceConnectionImpl implements IceConnection {
           pair.stats.rtt = rttSeconds;
           pair.stats.totalRoundTripTime += rttSeconds;
           pair.stats.roundTripTimeMeasurements++;
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[ICE] Connectivity check succeeded, RTT: ${rttMs.toStringAsFixed(2)}ms');
 
           return true;
@@ -1670,28 +1738,28 @@ class IceConnectionImpl implements IceConnection {
             // RFC 8445: 487 Role Conflict - switch role and retry
             if (code == 487) {
               if (retryCount < _maxConnectivityCheckRetries) {
-                _log.fine(
+                if (kWebRtcLog) _log.fine(
                     '[ICE] Received 487 Role Conflict - switching role and retrying (attempt ${retryCount + 1})');
                 // Switch role and retry the check
                 _iceControlling = !_iceControlling;
                 return _performConnectivityCheck(pair,
                     retryCount: retryCount + 1);
               }
-              _log.fine('[ICE] Max retries reached for 487 Role Conflict');
+              if (kWebRtcLog) _log.fine('[ICE] Max retries reached for 487 Role Conflict');
             }
 
             // RFC 5389 Section 7.3.3: 401 Unauthorized - retry with credentials
             if (code == 401) {
               if (retryCount < _maxConnectivityCheckRetries) {
-                _log.fine(
+                if (kWebRtcLog) _log.fine(
                     '[ICE] Received 401 Unauthorized - retrying (attempt ${retryCount + 1})');
                 return _performConnectivityCheck(pair,
                     retryCount: retryCount + 1);
               }
-              _log.fine('[ICE] Max retries reached for 401 Unauthorized');
+              if (kWebRtcLog) _log.fine('[ICE] Max retries reached for 401 Unauthorized');
             }
 
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[ICE] Connectivity check failed with error $code: $reason');
           }
         }
@@ -1700,6 +1768,8 @@ class IceConnectionImpl implements IceConnection {
       } catch (e) {
         _pendingStunTransactions.remove(tid);
         return false;
+      } finally {
+        again?.cancel();
       }
     } catch (e) {
       return false;
@@ -1712,19 +1782,19 @@ class IceConnectionImpl implements IceConnection {
     final localCandidate = pair.localCandidate;
     final remoteCandidate = pair.remoteCandidate;
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE-TCP] Checking ${localCandidate.host}:${localCandidate.port} (tcptype=${localCandidate.tcpType}) -> ${remoteCandidate.host}:${remoteCandidate.port} (tcptype=${remoteCandidate.tcpType})');
 
     // Only active candidates can initiate TCP connections
     if (localCandidate.tcpType != 'active') {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] Skipping check - local candidate is not active (tcptype=${localCandidate.tcpType})');
       return false;
     }
 
     // Remote must be passive for active to connect
     if (remoteCandidate.tcpType != 'passive') {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] Skipping check - remote candidate is not passive (tcptype=${remoteCandidate.tcpType})');
       return false;
     }
@@ -1737,7 +1807,7 @@ class IceConnectionImpl implements IceConnection {
         localTcpType: IceTcpType.active,
       );
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] Connecting to ${remoteCandidate.host}:${remoteCandidate.port}...');
 
       // Connect with timeout
@@ -1746,7 +1816,7 @@ class IceConnectionImpl implements IceConnection {
             onTimeout: () => throw TimeoutException('TCP connection timed out'),
           );
 
-      _log.fine('[TCP] TCP connection established!');
+      if (kWebRtcLog) _log.fine('[TCP] TCP connection established!');
 
       // Store the connection for later use
       final connectionKey = '${remoteCandidate.host}:${remoteCandidate.port}';
@@ -1811,7 +1881,7 @@ class IceConnectionImpl implements IceConnection {
 
       // Send STUN request over TCP
       final requestBytes = request.toBytes();
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[ICE-TCP] Sending STUN request (${requestBytes.length} bytes) over TCP');
 
       // Record start time for RTT measurement
@@ -1841,7 +1911,7 @@ class IceConnectionImpl implements IceConnection {
           pair.stats.rtt = rttSeconds;
           pair.stats.totalRoundTripTime += rttSeconds;
           pair.stats.roundTripTimeMeasurements++;
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[TCP] Connectivity check SUCCEEDED! RTT: ${rttMs.toStringAsFixed(2)}ms');
 
           // Set up listener for application data
@@ -1862,24 +1932,24 @@ class IceConnectionImpl implements IceConnection {
           if (errorCode != null) {
             final (code, reason) = errorCode as (int, String);
             if (code == 487) {
-              _log.fine(
+              if (kWebRtcLog) _log.fine(
                   '[TCP] Received 487 Role Conflict - switching role and retrying');
               _iceControlling = !_iceControlling;
               await tcpConnection.close();
               _tcpConnections.remove(connectionKey);
               return _performTcpConnectivityCheck(pair);
             }
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[TCP] Connectivity check failed with error $code: $reason');
           }
         }
 
-        _log.fine('[TCP] Connectivity check failed - not a success response');
+        if (kWebRtcLog) _log.fine('[TCP] Connectivity check failed - not a success response');
         await tcpConnection.close();
         _tcpConnections.remove(connectionKey);
         return false;
       } catch (e) {
-        _log.fine('[TCP] Connectivity check failed: $e');
+        if (kWebRtcLog) _log.fine('[TCP] Connectivity check failed: $e');
         await subscription.cancel();
         _pendingStunTransactions.remove(tid);
         await tcpConnection.close();
@@ -1887,7 +1957,7 @@ class IceConnectionImpl implements IceConnection {
         return false;
       }
     } catch (e) {
-      _log.fine('[TCP] TCP connectivity check failed: $e');
+      if (kWebRtcLog) _log.fine('[TCP] TCP connectivity check failed: $e');
       return false;
     }
   }
@@ -1896,7 +1966,7 @@ class IceConnectionImpl implements IceConnection {
   Future<void> addRemoteCandidate(RTCIceCandidate? candidate) async {
     if (candidate == null) {
       _remoteCandidatesEnd = true;
-      _log.fine(' Remote candidate end-of-candidates marker received');
+      if (kWebRtcLog) _log.fine(' Remote candidate end-of-candidates marker received');
       return;
     }
 
@@ -1905,7 +1975,7 @@ class IceConnectionImpl implements IceConnection {
 
     // Add to remote candidates
     _remoteCandidates.add(candidate);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Added remote candidate: ${candidate.type} ${candidate.transport} ${candidate.host}:${candidate.port} tcptype=${candidate.tcpType}');
 
     // For TCP passive remote candidates, generate a TCP active local candidate
@@ -1927,14 +1997,14 @@ class IceConnectionImpl implements IceConnection {
         );
         _checkList.add(pair);
         newPairs.add(pair);
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Created pair: ${local.type}:${local.transport}:${local.host}:${local.port} (tcptype=${local.tcpType}) <-> ${candidate.type}:${candidate.transport}:${candidate.host}:${candidate.port} (tcptype=${candidate.tcpType})');
       } else {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Cannot pair: ${local.type}:${local.transport}:${local.host} (comp=${local.component}, tcptype=${local.tcpType}) with ${candidate.type}:${candidate.transport}:${candidate.host} (comp=${candidate.component}, tcptype=${candidate.tcpType})');
       }
     }
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Created ${newPairs.length} new pairs, total checklist size: ${_checkList.length}');
 
     // Sort pairs by priority
@@ -1970,14 +2040,14 @@ class IceConnectionImpl implements IceConnection {
             '${pair.localCandidate.host}:${pair.localCandidate.port}';
         final remoteAddr =
             '${pair.remoteCandidate.host}:${pair.remoteCandidate.port}';
-        _log.fine('$labelStr Trickle check: $localAddr -> $remoteAddr');
+        if (kWebRtcLog) _log.fine('$labelStr Trickle check: $localAddr -> $remoteAddr');
 
         // Mark as in-progress and start check WITHOUT awaiting
         pair.updateState(CandidatePairState.inProgress);
         _performConnectivityCheck(pair).then((success) {
           if (success) {
             pair.updateState(CandidatePairState.succeeded);
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '$labelStr Trickle check SUCCESS: $localAddr -> $remoteAddr');
 
             // First successful pair transitions to connected
@@ -1995,7 +2065,7 @@ class IceConnectionImpl implements IceConnection {
           }
         }).catchError((e, stack) {
           // Catch any errors from connectivity check (e.g., socket errors)
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '$labelStr Trickle check error for $localAddr -> $remoteAddr: $e');
           pair.updateState(CandidatePairState.failed);
         });
@@ -2027,7 +2097,7 @@ class IceConnectionImpl implements IceConnection {
 
       final remoteAddr = InternetAddress(remoteCandidate.host);
       if (!_trySendDatagram(socket, data, remoteAddr, remoteCandidate.port)) {
-        _log.fine('[ICE] Data send failed for ${localCandidate.host}');
+        if (kWebRtcLog) _log.fine('[ICE] Data send failed for ${localCandidate.host}');
         return;
       }
     }
@@ -2072,7 +2142,7 @@ class IceConnectionImpl implements IceConnection {
     _stopConsentChecks(); // Clear any existing timer
     _consentFailureCount = 0;
 
-    _log.fine('[ICE] Starting consent freshness checks');
+    if (kWebRtcLog) _log.fine('[ICE] Starting consent freshness checks');
     _scheduleNextConsentCheck();
   }
 
@@ -2116,18 +2186,18 @@ class IceConnectionImpl implements IceConnection {
 
         // If we were disconnected, restore to connected state
         if (_state == IceState.disconnected) {
-          _log.fine('$labelStr Consent check succeeded, restoring connection');
+          if (kWebRtcLog) _log.fine('$labelStr Consent check succeeded, restoring connection');
           _setState(IceState.connected);
         }
       } else {
         // Increment failure count
         _consentFailureCount++;
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '$labelStr Consent check failed ($_consentFailureCount/$_consentMaxFailures)');
 
         if (_consentFailureCount >= _consentMaxFailures) {
           // Too many failures - close the connection
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '$labelStr Consent freshness failed after $_consentMaxFailures attempts');
           _stopConsentChecks();
           _setState(IceState.failed);
@@ -2142,7 +2212,7 @@ class IceConnectionImpl implements IceConnection {
       // Schedule next check
       _scheduleNextConsentCheck();
     } catch (e) {
-      _log.fine('$labelStr Error during consent check: $e');
+      if (kWebRtcLog) _log.fine('$labelStr Error during consent check: $e');
       _consentFailureCount++;
       if (_consentFailureCount >= _consentMaxFailures) {
         _stopConsentChecks();
@@ -2210,7 +2280,7 @@ class IceConnectionImpl implements IceConnection {
     } else {
       if (!_trySendDatagram(
           socket!, requestBytes, remoteAddr, remoteCandidate.port)) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Consent check send failed for ${localCandidate.host}');
         _pendingStunTransactions.remove(tid);
         return false;
@@ -2339,7 +2409,7 @@ class IceConnectionImpl implements IceConnection {
   @override
   void updateOptions(IceOptions options) {
     _options = options;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[ICE] Updated options: stunServer=${options.stunServer}, turnServer=${options.turnServer}');
   }
 
@@ -2357,20 +2427,33 @@ class IceConnectionImpl implements IceConnection {
       if (localHex.startsWith('fd') ||
           localHex.startsWith('fc') ||
           localHex.startsWith('fe80')) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[ICE] Skipping send from ULA/link-local IPv6 $localAddr to $address');
         return false;
       }
     }
 
     try {
-      socket.send(data, address, port);
+      final waiting = _waiting[socket];
+      if (waiting != null && waiting.isNotEmpty) {
+        // Behind those the system could not take yet. More than this is
+        // more than the line takes: lost, as on a full router.
+        if (waiting.length < 1024) waiting.add((data, address, port));
+        return true;
+      }
+      // 0: not taken. Its buffer is full, or on Windows the last one is
+      // still going out; dropped, the second message of every handshake was
+      // gone there.
+      if (socket.send(data, address, port) == 0 && data.isNotEmpty) {
+        (_waiting[socket] ??= Queue()).add((data, address, port));
+        socket.writeEventsEnabled = true;
+      }
       return true;
     } on SocketException catch (e) {
-      _log.fine('[ICE] Socket send failed (SocketException): $e');
+      if (kWebRtcLog) _log.fine('[ICE] Socket send failed (SocketException): $e');
       return false;
     } catch (e) {
-      _log.fine('[ICE] Socket send failed (${e.runtimeType}): $e');
+      if (kWebRtcLog) _log.fine('[ICE] Socket send failed (${e.runtimeType}): $e');
       return false;
     }
   }

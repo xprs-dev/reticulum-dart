@@ -40,6 +40,11 @@ class _SentChunk {
   /// Time when chunk was last sent (seconds since epoch)
   double? sentTime;
 
+  /// How much had been delivered when it was sent, and whether there was
+  /// more to send then: what it says about the line when it is acknowledged.
+  int deliveredBefore = 0;
+  bool lineFull = false;
+
   /// Number of times this chunk was missing in gap ack blocks
   int misses = 0;
 
@@ -181,7 +186,6 @@ class SctpAssociation {
   int _cwnd = SctpConstants.initialCwnd;
 
   /// Slow start threshold
-  int _ssthresh = SctpConstants.initialCwnd;
 
   /// Bytes in flight (sent but not ACKed)
   int _flightSize = 0;
@@ -279,13 +283,13 @@ class SctpAssociation {
 
   /// Start association as client (send INIT)
   Future<void> connect() async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] connect: state=$_state, localTag=0x${_localVerificationTag.toRadixString(16)}, localTsn=$_localInitialTsn');
     if (_state != SctpAssociationState.closed) {
       throw StateError('Association already started');
     }
 
-    _log.fine(' connect: sending INIT');
+    if (kWebRtcLog) _log.fine(' connect: sending INIT');
     final initChunk = SctpInitChunk(
       initiateTag: _localVerificationTag,
       advertisedRwnd: advertisedRwnd,
@@ -300,25 +304,25 @@ class SctpAssociation {
 
   /// Handle incoming SCTP packet
   Future<void> handlePacket(Uint8List data) async {
-    _log.fine(' handlePacket: ${data.length} bytes, state=$_state');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(' handlePacket: ${data.length} bytes, state=$_state');
+    if (kWebRtcLog) _log.fine(
         '[SCTP]   first 16 bytes: ${data.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     final packet = SctpPacket.parse(data);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP]   parsed: srcPort=${packet.sourcePort}, dstPort=${packet.destinationPort}, verTag=0x${packet.verificationTag.toRadixString(16)}, chunks=${packet.chunks.length}');
 
     // Verify verification tag (except for INIT and SHUTDOWN-COMPLETE)
     if (!_verifyVerificationTag(packet)) {
       // Silently discard
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[SCTP]   verification tag mismatch - discarding (expected 0x${_localVerificationTag.toRadixString(16)}, got 0x${packet.verificationTag.toRadixString(16)})');
       return;
     }
 
     // Process each chunk
     for (final chunk in packet.chunks) {
-      _log.fine('   processing chunk type=${chunk.type}');
+      if (kWebRtcLog) _log.fine('   processing chunk type=${chunk.type}');
       await _handleChunk(chunk);
     }
   }
@@ -401,15 +405,15 @@ class SctpAssociation {
 
     // Transmit if T3 is not running, otherwise queue for later
     // Non-blocking per W3C spec - applications use bufferedAmount for flow control
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] sendData: streamId=$streamId, ppid=$ppid, data=${data.length} bytes, t3=${_t3Timer != null}');
     if (_t3Timer == null) {
-      _log.fine('[SCTP] sendData: triggering _transmit() (fire-and-forget)');
+      if (kWebRtcLog) _log.fine('[SCTP] sendData: triggering _transmit() (fire-and-forget)');
       unawaited(_transmit());
     } else {
       // Non-blocking: data queued, will be sent when T3 fires or SACK received
       // Applications should use bufferedAmount for flow control (W3C WebRTC spec)
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[SCTP] sendData: T3 running, data queued for later transmission');
     }
   }
@@ -447,8 +451,8 @@ class SctpAssociation {
     );
     final data = packet.serialize();
     if (chunk.type == SctpChunkType.data) {
-      _log.fine('[SCTP] _sendChunk DATA: ${data.length} bytes');
-      _log.fine(
+      if (kWebRtcLog) _log.fine('[SCTP] _sendChunk DATA: ${data.length} bytes');
+      if (kWebRtcLog) _log.fine(
           '[SCTP] _sendChunk DATA hex: ${data.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
     }
     await onSendPacket(data);
@@ -541,7 +545,7 @@ class SctpAssociation {
 
   /// Transmit outbound data (RFC 4960 Section 6.1)
   Future<void> _transmit() async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _transmit: outboundQueue=${_outboundQueue.length}, sentQueue=${_sentQueue.length}');
 
     // Send FORWARD-TSN first (RFC 3758)
@@ -549,7 +553,7 @@ class SctpAssociation {
       try {
         await _sendChunk(_forwardTsnChunk!);
       } catch (e) {
-        _log.fine('[SCTP] Failed to send FORWARD-TSN: $e');
+        if (kWebRtcLog) _log.fine('[SCTP] Failed to send FORWARD-TSN: $e');
       }
       _forwardTsnChunk = null;
 
@@ -558,20 +562,25 @@ class SctpAssociation {
       }
     }
 
-    // Calculate effective cwnd for this burst
-    final burstSize = _fastRecoveryExit != null
-        ? 2 * SctpConstants.userDataMaxLength
-        : 4 * SctpConstants.userDataMaxLength;
-    final cwnd = min(_flightSize + burstSize, _cwnd);
-    _log.fine('[SCTP] _transmit: cwnd=$cwnd, flightSize=$_flightSize');
+    // What may go out now: up to the window, a few milliseconds' worth of it
+    // at a time. It was four packets for each acknowledgement, so after
+    // every pause (a piece done, the next one asked for) a long way was
+    // filled from nothing again: 4 packets, 16, 64, a round trip each.
+    final cwnd = min(_flightSize + _slice, _cwnd);
+    if (kWebRtcLog) _log.fine('[SCTP] _transmit: cwnd=$cwnd, flightSize=$_flightSize');
 
-    // First, retransmit marked chunks from sentQueue
+    // First, retransmit marked chunks from sentQueue. A copy: sending waits,
+    // and a SACK that comes meanwhile takes chunks out of the queue.
     var retransmitEarliest = true;
-    for (final sentChunk in _sentQueue) {
-      if (sentChunk.retransmit) {
+    for (final sentChunk in [
+      for (final c in _sentQueue)
+        if (c.retransmit || identical(c, _sentQueue.first)) c
+    ]) {
+      if (sentChunk.retransmit && !sentChunk.acked) {
         if (_fastRecoveryTransmit) {
           _fastRecoveryTransmit = false;
         } else if (_flightSize >= cwnd) {
+          if (_flightSize < _cwnd) _paceOn();
           return;
         }
 
@@ -579,6 +588,7 @@ class SctpAssociation {
         sentChunk.misses = 0;
         sentChunk.retransmit = false;
         sentChunk.sentCount++;
+        sentChunk.sentTime = _nowSec();
 
         await _sendChunk(sentChunk.chunk);
 
@@ -593,6 +603,7 @@ class SctpAssociation {
     while (_outboundQueue.isNotEmpty) {
       // Check cwnd before sending new data (congestion control)
       if (_flightSize >= cwnd) {
+        if (_flightSize < _cwnd) _paceOn();
         break; // Stop sending, wait for SACKs to free up cwnd
       }
 
@@ -601,16 +612,20 @@ class SctpAssociation {
       _flightSizeIncrease(sentChunk);
 
       sentChunk.sentCount++;
-      sentChunk.sentTime = DateTime.now().millisecondsSinceEpoch / 1000.0;
+      sentChunk
+        ..sentTime = _nowSec()
+        ..deliveredBefore = _delivered
+        ..lineFull = _outboundQueue.isNotEmpty;
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[SCTP] _transmit: sending DATA chunk tsn=${sentChunk.chunk.tsn}');
       await _sendChunk(sentChunk.chunk);
-      _log.fine('[SCTP] _transmit: DATA chunk sent');
+      if (kWebRtcLog) _log.fine('[SCTP] _transmit: DATA chunk sent');
 
       if (_t3Timer == null) {
         _t3Start();
       }
+      if (_probeTimer == null) _probeLater();
     }
 
     // Reset outbound queue to avoid V8-style performance issues
@@ -618,6 +633,19 @@ class SctpAssociation {
     if (_outboundQueue.isEmpty) {
       _outboundQueue = [];
     }
+  }
+
+  /// Bytes sent in one go, and the next go [_pace] later.
+  int get _slice => max(8 * SctpConstants.userDataMaxLength,
+      (min(_rate, _rateMost) * 1.25 * _pace.inMicroseconds / 1e6).toInt());
+  static const Duration _pace = Duration(milliseconds: 5);
+  Timer? _paceTimer;
+
+  void _paceOn() {
+    _paceTimer ??= Timer(_pace, () {
+      _paceTimer = null;
+      if (_state == SctpAssociationState.established) _transmit();
+    });
   }
 
   /// Handle incoming chunk
@@ -667,13 +695,13 @@ class SctpAssociation {
 
   /// Handle INIT chunk (matching werift: packages/sctp/src/sctp.ts)
   Future<void> _handleInit(SctpInitChunk chunk) async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _handleInit: state=$_state, remoteTag=0x${chunk.initiateTag.toRadixString(16)}, remoteTsn=${chunk.initialTsn}');
 
     if (_state != SctpAssociationState.closed) {
       // Ignore INIT in non-closed state (matching werift: `if (!this.isServer) return`)
       // RFC 4960 Section 5.2 defines collision handling, but werift simply ignores
-      _log.fine(' _handleInit: ignoring INIT in state $_state');
+      if (kWebRtcLog) _log.fine(' _handleInit: ignoring INIT in state $_state');
       return;
     }
 
@@ -681,18 +709,18 @@ class SctpAssociation {
     _remoteCumulativeTsn = _tsnMinusOne(chunk.initialTsn);
     _lastReceivedTsn = _remoteCumulativeTsn;
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _handleInit: sending INIT-ACK with localTag=0x${_localVerificationTag.toRadixString(16)}');
     await _sendInitAck();
   }
 
   /// Handle INIT-ACK chunk
   Future<void> _handleInitAck(SctpInitAckChunk chunk) async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _handleInitAck: state=$_state, remoteTag=0x${chunk.initiateTag.toRadixString(16)}');
 
     if (_state != SctpAssociationState.cookieWait) {
-      _log.fine(' _handleInitAck: ignoring INIT-ACK in state $_state');
+      if (kWebRtcLog) _log.fine(' _handleInitAck: ignoring INIT-ACK in state $_state');
       return;
     }
 
@@ -704,10 +732,10 @@ class SctpAssociation {
 
     // Extract state cookie from parameters
     final stateCookie = chunk.getStateCookie();
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _handleInitAck: stateCookie=${stateCookie != null ? '${stateCookie.length} bytes' : 'null'}');
     if (stateCookie != null) {
-      _log.fine(' _handleInitAck: sending COOKIE-ECHO');
+      if (kWebRtcLog) _log.fine(' _handleInitAck: sending COOKIE-ECHO');
       final cookieEchoChunk = SctpCookieEchoChunk(cookie: stateCookie);
       await _sendChunk(cookieEchoChunk);
       _setState(SctpAssociationState.cookieEchoed);
@@ -718,7 +746,7 @@ class SctpAssociation {
 
   /// Handle COOKIE-ECHO chunk (matching werift: packages/sctp/src/sctp.ts)
   Future<void> _handleCookieEcho(SctpCookieEchoChunk chunk) async {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[SCTP] _handleCookieEcho: state=$_state, cookie=${chunk.cookie.length} bytes');
 
     // Verify cookie (matching werift cookie verification)
@@ -726,7 +754,7 @@ class SctpAssociation {
 
     // Check cookie length
     if (cookie.length != _cookieLength) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[SCTP] _handleCookieEcho: invalid cookie length ${cookie.length}, expected $_cookieLength');
       return;
     }
@@ -748,7 +776,7 @@ class SctpAssociation {
     }
 
     if (!digestMatch) {
-      _log.fine(' _handleCookieEcho: cookie HMAC verification failed');
+      if (kWebRtcLog) _log.fine(' _handleCookieEcho: cookie HMAC verification failed');
       return;
     }
 
@@ -758,28 +786,28 @@ class SctpAssociation {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
     if (cookieTimestamp < now - _cookieLifetime || cookieTimestamp > now) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[SCTP] _handleCookieEcho: cookie expired (timestamp=$cookieTimestamp, now=$now)');
       // Send ERROR chunk with Stale Cookie Error (matching werift: packages/sctp/src/sctp.ts)
       await _sendChunk(SctpErrorChunk.staleCookie());
       return;
     }
 
-    _log.fine(' _handleCookieEcho: cookie verified, sending COOKIE-ACK');
+    if (kWebRtcLog) _log.fine(' _handleCookieEcho: cookie verified, sending COOKIE-ACK');
     await _sendChunk(SctpCookieAckChunk());
     _setState(SctpAssociationState.established);
   }
 
   /// Handle COOKIE-ACK chunk
   Future<void> _handleCookieAck() async {
-    _log.fine(' _handleCookieAck: state=$_state');
+    if (kWebRtcLog) _log.fine(' _handleCookieAck: state=$_state');
     if (_state != SctpAssociationState.cookieEchoed) {
-      _log.fine(' _handleCookieAck: ignoring in state $_state');
+      if (kWebRtcLog) _log.fine(' _handleCookieAck: ignoring in state $_state');
       return;
     }
 
     _t1Cancel();
-    _log.fine(' _handleCookieAck: association established!');
+    if (kWebRtcLog) _log.fine(' _handleCookieAck: association established!');
     _setState(SctpAssociationState.established);
   }
 
@@ -820,6 +848,115 @@ class SctpAssociation {
     return _inboundStreams.putIfAbsent(streamId, () => InboundStream());
   }
 
+  // ── The end of a burst ──────────────────────────────────────────────────
+  //
+  // What was lost is seen by what arrives after it, and after the last one
+  // nothing does: that was a second of silence (T3), then everything sent
+  // again. Two round trips without a word, and the last one is sent once
+  // more; what comes back says what else is missing (RFC 8985, 7).
+
+  Timer? _probeTimer;
+
+  void _probeLater() {
+    _probeTimer?.cancel();
+    _probeTimer = null;
+    if (_sentQueue.isEmpty) return;
+    final rtt = _rttLeast.isFinite ? _rttLeast : 0.25;
+    _probeTimer = Timer(Duration(microseconds: (rtt * 2e6).toInt() + 15000), () {
+      _probeTimer = null;
+      if (_state != SctpAssociationState.established) return;
+      for (final c in _sentQueue.reversed) {
+        if (c.acked || c.retransmit) continue;
+        c.retransmit = true;
+        _flightSizeDecrease(c);
+        _transmit();
+        return; // once: T3 is next
+      }
+    });
+  }
+
+  // ── How much may be on its way ───────────────────────────────────────────
+  //
+  // RFC 4960 halves the window at every loss and adds a packet a round trip.
+  // On a long way with a lost packet now and then that held a transfer at a
+  // fifth of what the line gave. This follows BBR (Cardwell et al., 2016)
+  // instead, without its pacing: what the line delivers is measured, and
+  // twice what fits on it at that rate may be on its way. More delivered
+  // raises it by itself; a loss alone says nothing. Where much is lost, the
+  // line is full and the rate believed is less.
+
+  static double _nowSec() => _clock.elapsedMicroseconds / 1e6;
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  int _delivered = 0, _lostNow = 0;
+
+  // Bytes a second, the best of this round and of the ones before.
+  double _rate = 0, _rateNow = 0;
+
+  /// The rate at which a round lost more than a few: gone back to, and
+  /// tried again upward a little every round.
+  double _rateMost = double.infinity;
+  double _roundAt = 0;
+  double _rttLeast = double.infinity, _rttLeastAt = 0, _rttLeastNow = double.infinity;
+  int _roundEnd = 0, _roundFrom = 0, _roundsSame = 0;
+  double _rateSeen = 0;
+  bool _starting = true;
+  static const int _cwndLeast = 16 * SctpConstants.userDataMaxLength;
+  static const int _cwndMost = 4 << 20;
+
+  int get _target {
+    if (!_rttLeast.isFinite || _rate == 0) return _cwndLeast * 2;
+    final fits = min(_rate, _rateMost) * _rttLeast * (_starting ? 2.9 : 2);
+    return (fits.toInt() + 4 * SctpConstants.userDataMaxLength)
+        .clamp(_cwndLeast, _cwndMost);
+  }
+
+  /// [c] is acknowledged: how long it took, and how much came meanwhile.
+  void _model(_SentChunk c, double now) {
+    final took = now - c.sentTime!;
+    if (took <= 0) return;
+    if (c.sentCount == 1) {
+      _rttLeastNow = min(_rttLeastNow, took);
+      if (took <= _rttLeast) {
+        _rttLeast = took;
+        _rttLeastAt = now;
+      } else if (now - _rttLeastAt > 20) {
+        // The way may have become longer: the least of the last while.
+        _rttLeast = _rttLeastNow;
+        _rttLeastNow = double.infinity;
+        _rttLeastAt = now;
+      }
+      final rate = (_delivered - c.deliveredBefore) / max(took, 0.001);
+      if (c.lineFull || rate > _rate) _rateNow = max(_rateNow, rate);
+      _rate = max(_rate, _rateNow);
+    }
+    if (c.deliveredBefore < _roundEnd) return;
+    // A round trip is over.
+    final came = _delivered - _roundFrom, lasted = max(now - _roundAt, 0.001);
+    if (_lostNow > came ~/ 32) {
+      // What came through in this round is what the line takes.
+      _rateMost = max(came / lasted, min(_rate, _rateMost) * 0.7);
+      _starting = false;
+    } else {
+      _rateMost *= 1.03;
+    }
+    // The best of about the last ten rounds.
+    if (_rateNow > 0) _rate = max(_rateNow, _rate * 0.97);
+    if (_starting) {
+      if (_rate > _rateSeen * 1.25) {
+        _rateSeen = _rate;
+        _roundsSame = 0;
+      } else if (c.lineFull && ++_roundsSame >= 3) {
+        _starting = false;
+      }
+    }
+    _rateNow = 0;
+    _lostNow = 0;
+    _roundFrom = _delivered;
+    _roundAt = now;
+    _roundEnd = _delivered;
+  }
+
   /// Handle SACK chunk (RFC 4960 Section 6.2.1)
   Future<void> _handleSack(SctpSackChunk chunk) async {
     // Ignore old SACKs (but accept first SACK when _lastSackedTsn is null)
@@ -828,11 +965,11 @@ class SctpAssociation {
       return;
     }
 
-    final receivedTime = DateTime.now().millisecondsSinceEpoch / 1000.0;
+    final receivedTime = _nowSec();
     _lastSackedTsn = chunk.cumulativeTsnAck;
-    final cwndFullyUtilized = _flightSize >= _cwnd;
     var done = 0;
     var doneBytes = 0;
+    _SentChunk? newest; // the last sent of those this one acknowledges
 
     // Handle acknowledged data (remove from sentQueue)
     // Optimized: process in-place first, then batch remove with removeRange
@@ -851,6 +988,12 @@ class SctpAssociation {
 
       // Decrement buffered amount for this stream
       _decrementBufferedAmount(sChunk);
+
+      if (!sChunk.acked && sChunk.sentTime != null) {
+        newest = newest == null || sChunk.sentTime! > newest.sentTime!
+            ? sChunk
+            : newest;
+      }
 
       // Update RTO based on first ACKed chunk that was sent only once
       if (done == 1 && sChunk.sentCount == 1 && sChunk.sentTime != null) {
@@ -890,6 +1033,10 @@ class SctpAssociation {
           sChunk.acked = true;
           _flightSizeDecrease(sChunk);
           highestNewlyAcked = sChunk.tsn;
+          if (sChunk.sentTime != null &&
+              (newest == null || sChunk.sentTime! > newest.sentTime!)) {
+            newest = sChunk;
+          }
         }
       }
 
@@ -898,9 +1045,18 @@ class SctpAssociation {
         if (uint32Gt(sChunk.tsn, highestNewlyAcked)) {
           break;
         }
-        if (!seen.contains(sChunk.tsn)) {
+        // Only what was sent after it says that it is lost. Those still on
+        // the way from before it was sent again said so too, every three of
+        // them: thirty copies of one lost packet on a long line.
+        if (!seen.contains(sChunk.tsn) &&
+            !sChunk.retransmit &&
+            newest != null &&
+            newest.sentTime! > (sChunk.sentTime ?? 0)) {
+          // Three that were sent after it, or one sent well after it.
           sChunk.misses++;
-          if (sChunk.misses == 3) {
+          if (sChunk.misses == 3 ||
+              newest.sentTime! - (sChunk.sentTime ?? 0) >
+                  max(0.01, _rttLeast.isFinite ? _rttLeast / 4 : 0.025)) {
             sChunk.misses = 0;
             // Try to abandon if partial reliability is enabled, otherwise retransmit
             if (!_maybeAbandon(sChunk)) {
@@ -908,6 +1064,7 @@ class SctpAssociation {
             }
             sChunk.acked = false;
             _flightSizeDecrease(sChunk);
+            _lostNow += sChunk.bookSize;
             loss = true;
           }
         }
@@ -917,26 +1074,13 @@ class SctpAssociation {
     // Update advanced peer ack point for partial reliability
     _updateAdvancedPeerAckPoint();
 
-    // Adjust congestion window (RFC 4960 Section 7.2)
+    // Adjust congestion window: not RFC 4960's, see [_model].
+    _delivered += doneBytes;
+    if (newest != null) _model(newest, receivedTime);
+    _cwnd = min(_target, _cwnd + doneBytes);
     if (_fastRecoveryExit == null) {
-      if (done > 0 && cwndFullyUtilized) {
-        if (_cwnd <= _ssthresh) {
-          // Slow start
-          _cwnd += min(doneBytes, SctpConstants.userDataMaxLength);
-        } else {
-          // Congestion avoidance
-          _partialBytesAcked += doneBytes;
-          if (_partialBytesAcked >= _cwnd) {
-            _partialBytesAcked -= _cwnd;
-            _cwnd += SctpConstants.userDataMaxLength;
-          }
-        }
-      }
       if (loss) {
         // Enter fast recovery
-        _ssthresh = max(_cwnd ~/ 2, 4 * SctpConstants.userDataMaxLength);
-        _cwnd = _ssthresh;
-        _partialBytesAcked = 0;
         if (_sentQueue.isNotEmpty) {
           _fastRecoveryExit = _sentQueue.last.tsn;
         }
@@ -946,6 +1090,8 @@ class SctpAssociation {
       // Exit fast recovery
       _fastRecoveryExit = null;
     }
+
+    _probeLater();
 
     // Manage T3 timer
     if (_sentQueue.isEmpty) {
@@ -1108,7 +1254,7 @@ class SctpAssociation {
     // Notify about added streams
     onStreamsAdded?.call(param.newStreams);
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         ' Accepted ${param.newStreams} new streams, total inbound: $_currentInboundStreams');
   }
 
@@ -1120,7 +1266,7 @@ class SctpAssociation {
     }
 
     if (param.result != ReconfigResult.successPerformed) {
-      _log.fine(' Reconfig request failed: result=${param.result}');
+      if (kWebRtcLog) _log.fine(' Reconfig request failed: result=${param.result}');
       return;
     }
 
@@ -1398,9 +1544,7 @@ class SctpAssociation {
     // Reset congestion control (RFC 4960 Section 7.2.3)
     _fastRecoveryExit = null;
     _flightSize = 0;
-    _partialBytesAcked = 0;
-    _ssthresh = max(_cwnd ~/ 2, 4 * SctpConstants.userDataMaxLength);
-    _cwnd = SctpConstants.userDataMaxLength;
+    _cwnd = _cwndLeast; // and back up as things arrive ([_handleSack])
 
     _transmit();
   }
@@ -1500,6 +1644,8 @@ class SctpAssociation {
     _t2Cancel();
     _t3Cancel();
     _sackTimer?.cancel();
+    _paceTimer?.cancel();
+    _probeTimer?.cancel();
     _outboundQueue.clear();
     _sentQueue.clear();
     _outboundStreamSeq.clear();

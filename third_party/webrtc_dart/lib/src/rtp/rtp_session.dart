@@ -302,7 +302,7 @@ class RtpSession {
         _lastIncomingSsrc != null && packet.ssrc != _lastIncomingSsrc;
     if (applyOffsets && (!_offsetsInitialized || ssrcChanged)) {
       if (ssrcChanged) {
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             'Incoming SSRC changed from $_lastIncomingSsrc to ${packet.ssrc}, reinitializing offsets');
       }
       initializeForwardingOffsets(packet.sequenceNumber, packet.timestamp);
@@ -775,7 +775,7 @@ class RtpSession {
   void _handleGoodbye(RtcpPacket packet) {
     try {
       final bye = RtcpBye.fromPacket(packet);
-      _log.fine('[RTP] Received BYE from SSRCs: ${bye.ssrcs}'
+      if (kWebRtcLog) _log.fine('[RTP] Received BYE from SSRCs: ${bye.ssrcs}'
           '${bye.reason != null ? ", reason: ${bye.reason}" : ""}');
 
       // Invoke callback if registered
@@ -796,7 +796,7 @@ class RtpSession {
     final bye = RtcpBye.single(localSsrc, reason: reason);
     final packet = bye.toPacket();
 
-    _log.fine('[RTP] Sending BYE for SSRC: $localSsrc'
+    if (kWebRtcLog) _log.fine('[RTP] Sending BYE for SSRC: $localSsrc'
         '${reason != null ? ", reason: $reason" : ""}');
 
     // Encrypt if SRTP is enabled

@@ -37,6 +37,7 @@ class _Holder {
   final Set<int> has;
   int opened = 0;
   final List<int> asked = [];
+  int busy = 0, most = 0;
 
   /// Links die after this many pieces.
   int? dropAfter;
@@ -65,7 +66,9 @@ class _Peer implements SwarmPeer {
   Future<Uint8List?> range(int offset, int length) async {
     final piece = offset ~/ ps;
     h.asked.add(piece);
+    h.most = max(h.most, ++h.busy);
     await Future<void>.delayed(const Duration(milliseconds: 1));
+    h.busy--;
     if (h.down || (h.dropAfter != null && _given >= h.dropAfter!)) {
       dead = true;
       return null;
@@ -95,7 +98,7 @@ void main() {
   });
 
   (PieceSwarm, Uint8List, List<int>) swarm(_File f, List<_Holder> holders,
-      {PieceOrder order = PieceOrder.any, int head = 0, int maxPeers = 8}) {
+      {PieceOrder order = PieceOrder.any, int head = 0, int maxPeers = 8, int perSource = 1}) {
     final out = Uint8List(f.bytes.length);
     final got = <int>[];
     final s = PieceSwarm(
@@ -105,6 +108,7 @@ void main() {
         order: order,
         head: head,
         maxPeers: maxPeers,
+        perSource: perSource,
         random: Random(1),
         open: (src) async {
           final h = holders[ids.indexWhere(
@@ -131,6 +135,35 @@ void main() {
     expect(min(a.asked.length, b.asked.length), greaterThan(10));
     expect(a.asked.length + b.asked.length, lessThan(44),
         reason: 'only the last ones are asked twice');
+  });
+
+  test('a source works on two pieces at a time, and is still one source',
+      () async {
+    final f = _File(40);
+    final a = _Holder(f), b = _Holder(f);
+    final (s, out, got) = swarm(f, [a, b], perSource: 2);
+    s.add([SwarmSource(ids[0]), SwarmSource(ids[1])]);
+    expect(await s.run(), isTrue);
+    expect(out, f.bytes);
+    expect(got, hasLength(40));
+    expect((a.most, b.most), (2, 2));
+    expect((a.opened, b.opened), (2, 2));
+    expect(s.sources, hasLength(2));
+    expect(s.sources.fold(0, (n, x) => n + x.bytes), f.bytes.length);
+    // Never twice of one source, not even at the end.
+    expect(a.asked.toSet().length, a.asked.length);
+
+    // One that is gone ends it all the same, and one that lies is out whole.
+    final gone = _Holder(f)..down = true;
+    final (none, _, _) = swarm(f, [gone], perSource: 2);
+    none.add([SwarmSource(ids[0])]);
+    expect(await none.run(), isFalse);
+    expect(gone.opened, PieceSwarm.maxFails);
+    final liar = _Holder(f)..lies = true;
+    final (lied, _, _) = swarm(f, [liar], perSource: 2);
+    lied.add([SwarmSource(ids[0])]);
+    expect(await lied.run(), isFalse);
+    expect(liar.asked.length, lessThanOrEqualTo(3));
   });
 
   test('a link that is lost again and again is opened again', () async {

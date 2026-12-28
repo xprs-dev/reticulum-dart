@@ -21,7 +21,7 @@ class KeyDerivation {
     if (preMasterSecret == null) {
       throw StateError('Pre-master secret not computed');
     }
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Pre-master secret (first 16): ${preMasterSecret.sublist(0, preMasterSecret.length > 16 ? 16 : preMasterSecret.length).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     // Determine which random is which based on endpoint role
@@ -41,11 +41,11 @@ class KeyDerivation {
     if (useExtendedMasterSecret) {
       // Extended master secret (RFC 7627)
       final handshakeMessages = dtlsContext.getAllHandshakeMessages();
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Extended master secret: hashing ${handshakeMessages.length} bytes');
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'First 32 bytes: ${handshakeMessages.sublist(0, handshakeMessages.length > 32 ? 32 : handshakeMessages.length).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Last 32 bytes: ${handshakeMessages.sublist(handshakeMessages.length > 32 ? handshakeMessages.length - 32 : 0).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
       return prfExtendedMasterSecret(preMasterSecret, handshakeMessages);
     } else {
@@ -82,12 +82,12 @@ class KeyDerivation {
         ? dtlsContext.remoteRandom!
         : dtlsContext.localRandom!;
 
-    _log.fine('deriveEncryptionKeys: isClient=${cipherContext.isClient}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine('deriveEncryptionKeys: isClient=${cipherContext.isClient}');
+    if (kWebRtcLog) _log.fine(
         'clientRandom (first 8): ${clientRandom.sublist(0, 8).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'serverRandom (first 8): ${serverRandom.sublist(0, 8).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'masterSecret (first 16): ${masterSecret.sublist(0, 16).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     final keys = prfEncryptionKeys(
@@ -99,13 +99,13 @@ class KeyDerivation {
       0, // Nonce length (not used for AEAD)
     );
 
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'clientWriteKey: ${keys.clientWriteKey.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'serverWriteKey: ${keys.serverWriteKey.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'clientNonce: ${keys.clientNonce.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'serverNonce: ${keys.serverNonce.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     return keys;
@@ -122,7 +122,7 @@ class KeyDerivation {
     }
 
     final handshakeMessages = dtlsContext.getAllHandshakeMessages();
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Computing verify_data for ${isClient ? "client" : "server"}, buffer has ${dtlsContext.handshakeMessages.length} messages, ${handshakeMessages.length} bytes total');
 
     // Debug: show ALL bytes of each message in buffer (for smaller messages)
@@ -134,14 +134,14 @@ class KeyDerivation {
         final msgSeq = (msg[4] << 8) | msg[5];
         final fragOff = (msg[6] << 16) | (msg[7] << 8) | msg[8];
         final fragLen = (msg[9] << 16) | (msg[10] << 8) | msg[11];
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '  [$i] type=$msgType len=$msgLen seq=$msgSeq fragOff=$fragOff fragLen=$fragLen totalBytes=${msg.length}');
         // For small messages, show all bytes
         if (msg.length <= 50) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '      FULL: ${msg.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
         } else {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '      first32: ${msg.sublist(0, 32).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
         }
       }
@@ -150,26 +150,26 @@ class KeyDerivation {
     // Debug: show hash of handshake messages
     final digest = Digest('SHA-256');
     final handshakeHash = digest.process(handshakeMessages);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'handshake_hash FULL: ${handshakeHash.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'masterSecret FULL: ${masterSecret.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
 
     // Dump full concatenated buffer
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '=== FULL HANDSHAKE BUFFER (${handshakeMessages.length} bytes) ===');
     for (var i = 0; i < handshakeMessages.length; i += 32) {
       final end = (i + 32) < handshakeMessages.length
           ? i + 32
           : handshakeMessages.length;
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '${i.toString().padLeft(4, '0')}: ${handshakeMessages.sublist(i, end).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
     }
 
     final verifyData = isClient
         ? prfVerifyDataClient(masterSecret, handshakeMessages)
         : prfVerifyDataServer(masterSecret, handshakeMessages);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'verify_data: ${verifyData.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
     return verifyData;
   }

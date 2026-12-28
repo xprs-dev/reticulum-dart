@@ -223,7 +223,7 @@ class ClientFlight3 extends Flight {
         // Send actual certificate
         final certMessage = Certificate.single(certToSend);
         certBody = certMessage.serialize();
-        _log.fine('Sending Certificate with ${certToSend.length} bytes');
+        if (kWebRtcLog) _log.fine('Sending Certificate with ${certToSend.length} bytes');
       } else {
         // Fallback to empty certificate (should not happen in WebRTC)
         certBody = Uint8List(3); // 3 zero bytes = empty certificate list
@@ -239,7 +239,7 @@ class ClientFlight3 extends Flight {
       // Add full message with header to handshake buffer
       dtlsContext.addHandshakeMessage(certMsg);
       messages.add(recordLayer.wrapHandshake(certMsg).serialize());
-      _log.fine('Sent Certificate message (seq=$certSeq)');
+      if (kWebRtcLog) _log.fine('Sent Certificate message (seq=$certSeq)');
     }
 
     // 3. ClientKeyExchange
@@ -257,14 +257,14 @@ class ClientFlight3 extends Flight {
       // Add full message with header to handshake buffer
       dtlsContext.addHandshakeMessage(ckeMsg);
       messages.add(recordLayer.wrapHandshake(ckeMsg).serialize());
-      _log.fine('Sent ClientKeyExchange (seq=$ckeSeq)');
+      if (kWebRtcLog) _log.fine('Sent ClientKeyExchange (seq=$ckeSeq)');
     }
 
     // 4. Derive master secret and initialize ciphers
     // This must happen AFTER Certificate and ClientKeyExchange are in the buffer
     // (required for extended master secret per RFC 7627)
     if (dtlsContext.masterSecret == null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Deriving master secret (extended=${dtlsContext.useExtendedMasterSecret})');
       final masterSecret = KeyDerivation.deriveMasterSecret(
         dtlsContext,
@@ -294,14 +294,14 @@ class ClientFlight3 extends Flight {
         cipherContext.localSigningKey != null) {
       // Get all handshake messages concatenated for signing
       final handshakeData = dtlsContext.getAllHandshakeMessages();
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'CertificateVerify: signing ${handshakeData.length} bytes of handshake data');
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Handshake messages count: ${dtlsContext.handshakeMessages.length}');
       for (var i = 0; i < dtlsContext.handshakeMessages.length; i++) {
         final msg = dtlsContext.handshakeMessages[i];
         final msgType = msg.isNotEmpty ? msg[0] : -1;
-        _log.fine('  Message $i: type=$msgType, length=${msg.length}');
+        if (kWebRtcLog) _log.fine('  Message $i: type=$msgType, length=${msg.length}');
       }
 
       // Sign the handshake hash with our private key
@@ -323,7 +323,7 @@ class ClientFlight3 extends Flight {
       // Add to handshake buffer (needed for Finished calculation)
       dtlsContext.addHandshakeMessage(certVerifyMsg);
       messages.add(recordLayer.wrapHandshake(certVerifyMsg).serialize());
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'Sent CertificateVerify (seq=$certVerifySeq, signature=${signature.length} bytes)');
     }
 
@@ -353,7 +353,7 @@ class ClientFlight3 extends Flight {
     );
     // Add full message with header to handshake buffer (AFTER computing verify_data)
     dtlsContext.addHandshakeMessage(finishedMsg);
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Sending Finished (seq=$finishedSeq, verify_data=${verifyData.length} bytes)');
 
     // Finished message should be encrypted

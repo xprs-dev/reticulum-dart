@@ -635,7 +635,7 @@ class RTCPeerConnection {
       await _iceConnection.restart();
       _iceConnectCalled = false;
       _secureManager.setIceGatheringState(IceGatheringState.new_);
-      _log.fine('[$_debugLabel] ICE restart: new credentials generated');
+      if (kWebRtcLog) _log.fine('[$_debugLabel] ICE restart: new credentials generated');
     }
 
     // Set ICE controlling role (offerer is controlling)
@@ -665,7 +665,7 @@ class RTCPeerConnection {
           ufrag: transport.iceConnection.localUsername,
           pwd: transport.iceConnection.localPassword,
         );
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[$_debugLabel] Pre-created transport for $mid: ufrag=${transport.iceConnection.localUsername}');
         mLineIndex++;
       }
@@ -766,7 +766,7 @@ class RTCPeerConnection {
         try {
           await transport.iceConnection.gatherCandidates();
         } catch (e) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[$_debugLabel] Transport ${transport.id} gather error: $e');
         }
       }));
@@ -781,7 +781,7 @@ class RTCPeerConnection {
         !_iceConnectCalled) {
       _secureManager.setConnectionState(PeerConnectionState.connecting);
       _iceConnectCalled = true;
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] Starting ${_mediaTransports.length} media transports (from setLocalDescription)');
       // Start all media transports in parallel (don't await - run in background)
       Future.wait(_mediaTransports.values.map((transport) async {
@@ -789,7 +789,7 @@ class RTCPeerConnection {
           await transport.iceConnection.gatherCandidates();
           await transport.iceConnection.connect();
         } catch (e) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[$_debugLabel] Transport ${transport.id} connect error: $e');
         }
       }));
@@ -806,7 +806,7 @@ class RTCPeerConnection {
       _iceConnectCalled = true;
       // Start ICE connectivity checks in background
       _iceConnection.connect().catchError((e) {
-        _log.fine('[$_debugLabel] ICE connect error: $e');
+        if (kWebRtcLog) _log.fine('[$_debugLabel] ICE connect error: $e');
       });
     }
   }
@@ -839,7 +839,7 @@ class RTCPeerConnection {
               .toList();
           // Pass to SdpManager for subsequent offer generation
           _sdpManager.establishedMlineOrder = _establishedMlineOrder;
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[$_debugLabel] Captured m-line order: $_establishedMlineOrder');
         }
         break;
@@ -860,7 +860,7 @@ class RTCPeerConnection {
       (a) =>
           a.key == 'group' && a.value != null && a.value!.startsWith('BUNDLE'),
     );
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         '[$_debugLabel] Remote is bundled: $_remoteIsBundled, bundlePolicy: ${_configuration.bundlePolicy}');
 
     final isIceLite = sdpMessage.isIceLite;
@@ -874,7 +874,7 @@ class RTCPeerConnection {
       final icePwd = media.getAttributeValue('ice-pwd');
       final setup = media.getAttributeValue('setup');
 
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] Media[$i] mid=$mid type=${media.type} ufrag=${iceUfrag != null && iceUfrag.length > 8 ? '${iceUfrag.substring(0, 8)}...' : iceUfrag}');
 
       // Determine which transport to use
@@ -887,7 +887,7 @@ class RTCPeerConnection {
 
           // Set ICE params for this transport
           if (iceUfrag != null && icePwd != null) {
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[$_debugLabel] Setting ICE params for transport $mid: ufrag=${iceUfrag.length > 8 ? '${iceUfrag.substring(0, 8)}...' : iceUfrag}');
             transport.iceConnection.setRemoteParams(
               iceLite: isIceLite,
@@ -898,7 +898,7 @@ class RTCPeerConnection {
 
           // Set DTLS role
           if (setup != null) {
-            _log.fine('[$_debugLabel] Remote DTLS setup for $mid: $setup');
+            if (kWebRtcLog) _log.fine('[$_debugLabel] Remote DTLS setup for $mid: $setup');
             if (setup == 'active') {
               transport.dtlsRole = DtlsRole.server;
             } else if (setup == 'passive') {
@@ -940,7 +940,7 @@ class RTCPeerConnection {
                     _previousRemoteIcePwd != icePwd);
 
             if (isRemoteIceRestart) {
-              _log.fine('[$_debugLabel] Remote ICE restart detected');
+              if (kWebRtcLog) _log.fine('[$_debugLabel] Remote ICE restart detected');
               await _iceConnection.restart();
               _iceConnectCalled = false;
               _secureManager.setIceGatheringState(IceGatheringState.new_);
@@ -949,7 +949,7 @@ class RTCPeerConnection {
             _previousRemoteIceUfrag = iceUfrag;
             _previousRemoteIcePwd = icePwd;
 
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[$_debugLabel] Setting remote ICE params: ufrag=${iceUfrag.length > 8 ? '${iceUfrag.substring(0, 8)}...' : iceUfrag}${isIceLite ? ' (ice-lite)' : ''}');
             _iceConnection.setRemoteParams(
               iceLite: isIceLite,
@@ -960,7 +960,7 @@ class RTCPeerConnection {
 
           // Set DTLS role on primary transport
           if (setup != null && _transport != null) {
-            _log.fine('[$_debugLabel] Remote DTLS setup: $setup');
+            if (kWebRtcLog) _log.fine('[$_debugLabel] Remote DTLS setup: $setup');
             if (setup == 'active') {
               _transport!.dtlsRole = DtlsRole.server;
             } else if (setup == 'passive') {
@@ -1007,7 +1007,7 @@ class RTCPeerConnection {
       if (_configuration.bundlePolicy == BundlePolicy.disable) {
         // bundlePolicy: disable - start all media transports in parallel
         // Note: For offerer, candidates were already gathered in setLocalDescription
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[$_debugLabel] Starting ${_mediaTransports.length} media transports (connect only)');
         await Future.wait(_mediaTransports.values.map((transport) async {
           try {
@@ -1017,14 +1017,14 @@ class RTCPeerConnection {
             }
             await transport.iceConnection.connect();
           } catch (e) {
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[$_debugLabel] Transport ${transport.id} connect error: $e');
           }
         }));
       } else {
         // Single bundled connection
         _iceConnection.connect().catchError((e) {
-          _log.fine('[$_debugLabel] ICE connect error: $e');
+          if (kWebRtcLog) _log.fine('[$_debugLabel] ICE connect error: $e');
         });
       }
     }
@@ -1036,17 +1036,17 @@ class RTCPeerConnection {
       return candidate;
     }
 
-    _log.fine('[$_debugLabel] Resolving mDNS candidate: ${candidate.host}');
+    if (kWebRtcLog) _log.fine('[$_debugLabel] Resolving mDNS candidate: ${candidate.host}');
     if (!mdnsService.isRunning) {
       await mdnsService.start();
     }
     final resolvedIp = await mdnsService.resolve(candidate.host);
     if (resolvedIp == null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] Failed to resolve mDNS candidate: ${candidate.host}');
       return null;
     }
-    _log.fine('[$_debugLabel] Resolved ${candidate.host} to $resolvedIp');
+    if (kWebRtcLog) _log.fine('[$_debugLabel] Resolved ${candidate.host} to $resolvedIp');
     return RTCIceCandidate(
       foundation: candidate.foundation,
       component: candidate.component,
@@ -1109,7 +1109,7 @@ class RTCPeerConnection {
 
         if (existingTransceiver != null) {
           // Found a pre-created transceiver by kind - migrate it to the new MID
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[$_debugLabel] Migrating transceiver from mid=${existingTransceiver.mid} to mid=$mid');
 
           final oldMid = existingTransceiver.mid;
@@ -1265,7 +1265,7 @@ class RTCPeerConnection {
       if (candidate.sdpMid != null) {
         final transport = _mediaTransports[candidate.sdpMid];
         if (transport != null) {
-          _log.fine(
+          if (kWebRtcLog) _log.fine(
               '[$_debugLabel] Adding ICE candidate to transport ${candidate.sdpMid}');
           await transport.iceConnection.addRemoteCandidate(resolvedCandidate);
           return;
@@ -1276,7 +1276,7 @@ class RTCPeerConnection {
         // Find transport by mLineIndex
         for (final transport in _mediaTransports.values) {
           if (transport.mLineIndex == candidate.sdpMLineIndex) {
-            _log.fine(
+            if (kWebRtcLog) _log.fine(
                 '[$_debugLabel] Adding ICE candidate to transport by mLineIndex ${candidate.sdpMLineIndex}');
             await transport.iceConnection.addRemoteCandidate(resolvedCandidate);
             return;
@@ -1284,7 +1284,7 @@ class RTCPeerConnection {
         }
       }
       // No matching transport found - log warning
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] No transport found for ICE candidate (sdpMid=${candidate.sdpMid}, mLineIndex=${candidate.sdpMLineIndex})');
       return;
     }
@@ -1403,7 +1403,7 @@ class RTCPeerConnection {
       throw StateError('PeerConnection is closed');
     }
     _needsIceRestart = true;
-    _log.fine('[$_debugLabel] ICE restart requested');
+    if (kWebRtcLog) _log.fine('[$_debugLabel] ICE restart requested');
   }
 
   // ========================================================================
@@ -1745,7 +1745,7 @@ class RTCPeerConnection {
       final existing = _mediaTransports.values.first;
       iceConnection.localUsername = existing.iceConnection.localUsername;
       iceConnection.localPassword = existing.iceConnection.localPassword;
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] Sharing ICE credentials with existing transport: ufrag=${iceConnection.localUsername}');
     }
 
@@ -1756,7 +1756,7 @@ class RTCPeerConnection {
         sdpMLineIndex: mLineIndex,
         sdpMid: mid,
       );
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[$_debugLabel] ICE candidate for $mid (mLineIndex=$mLineIndex): ${taggedCandidate.toSdp()}');
       _iceCandidateController.add(taggedCandidate);
     });

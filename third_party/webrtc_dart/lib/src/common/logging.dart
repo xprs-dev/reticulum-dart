@@ -37,6 +37,10 @@ library;
 
 import 'package:logging/logging.dart';
 
+/// Whether the detail lines are compiled in (`-DWEBRTC_LOG=true`). They wrote
+/// every packet out in hex before asking whether anybody listens.
+const bool kWebRtcLog = bool.fromEnvironment('WEBRTC_LOG');
+
 /// Centralized logging configuration for webrtc_dart
 class WebRtcLogging {
   WebRtcLogging._();

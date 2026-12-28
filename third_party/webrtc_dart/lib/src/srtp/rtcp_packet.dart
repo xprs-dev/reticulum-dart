@@ -1,3 +1,4 @@
+import 'package:webrtc_dart/src/common/logging.dart' show kWebRtcLog;
 import 'dart:typed_data';
 
 import 'package:logging/logging.dart';
@@ -160,7 +161,7 @@ class RtcpPacket {
     // For unknown packet types, skip this packet silently (matches werift behavior)
     // This handles XR (207), AVB (208), and any proprietary extensions
     if (packetType == null) {
-      _log.fine('Skipping unknown RTCP packet type: $packetTypeValue');
+      if (kWebRtcLog) _log.fine('Skipping unknown RTCP packet type: $packetTypeValue');
       return _UnknownRtcpPacket(declaredSize, data.length);
     }
 
@@ -174,7 +175,7 @@ class RtcpPacket {
     if (isTruncated) {
       // Ring sometimes sends RTCP packets shorter than their header claims.
       // Use available data instead of failing - the payload will be truncated.
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'RTCP truncated: header says $packetSize bytes, got ${data.length}');
       packetSize = data.length;
     }
@@ -265,7 +266,7 @@ class RtcpCompoundPacket {
         offset += packet.bytesConsumed > 0 ? packet.bytesConsumed : packet.size;
       } catch (e) {
         // Match werift: log and skip malformed packets in compound
-        _log.fine('Skipping malformed RTCP packet in compound: $e');
+        if (kWebRtcLog) _log.fine('Skipping malformed RTCP packet in compound: $e');
         break; // Can't reliably continue parsing
       }
     }

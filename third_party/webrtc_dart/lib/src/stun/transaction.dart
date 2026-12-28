@@ -2,6 +2,7 @@
 /// Based on RFC 5389 Section 7.2.1
 library;
 
+import 'package:webrtc_dart/src/common/logging.dart' show kWebRtcLog;
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -137,11 +138,11 @@ class StunTransaction {
       try {
         final requestBytes = request.toBytes();
         await sendCallback(requestBytes);
-        _log.fine(
+        if (kWebRtcLog) _log.fine(
             '[Transaction] Sent request ${transactionId.substring(0, 8)}... '
             '(attempt ${_tries + 1}/$_triesMax, timeout: ${_timeoutDelay}ms)');
       } catch (e) {
-        _log.fine('[Transaction] Send failed: $e');
+        if (kWebRtcLog) _log.fine('[Transaction] Send failed: $e');
       }
 
       // Wait for timeout or response
@@ -158,7 +159,7 @@ class StunTransaction {
 
     // If we exhausted all retries without a response
     if (_tries >= _triesMax && !_responseCompleter.isCompleted) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           '[Transaction] Timeout after $_tries attempts for ${transactionId.substring(0, 8)}...');
       _responseCompleter.completeError(
         TransactionTimeout('Max retries ($_triesMax) exceeded'),

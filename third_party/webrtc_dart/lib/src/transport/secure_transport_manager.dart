@@ -1,3 +1,4 @@
+import 'package:webrtc_dart/src/common/logging.dart' show kWebRtcLog;
 import 'dart:async';
 
 import 'package:logging/logging.dart';
@@ -102,12 +103,12 @@ class SecureTransportManager {
     IntegratedTransport? transport,
     Map<String, RtpSession> rtpSessions,
   ) {
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'setupSrtpSessions called, rtpSessions.length=${rtpSessions.length}');
 
     final dtlsSocket = transport?.dtlsSocket;
     if (dtlsSocket == null) {
-      _log.fine('setupSrtpSessions: dtlsSocket is null');
+      if (kWebRtcLog) _log.fine('setupSrtpSessions: dtlsSocket is null');
       return;
     }
 
@@ -118,12 +119,12 @@ class SecureTransportManager {
 
     // Store at manager level for use in decryption
     _srtpSession = srtpSession;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'Created SRTP session, applying to ${rtpSessions.length} RTP sessions');
 
     // Apply SRTP session to all RTP sessions
     for (final entry in rtpSessions.entries) {
-      _log.fine('Applying SRTP to RTP session for mid=${entry.key}');
+      if (kWebRtcLog) _log.fine('Applying SRTP to RTP session for mid=${entry.key}');
       entry.value.srtpSession = srtpSession;
     }
   }
@@ -147,7 +148,7 @@ class SecureTransportManager {
 
       // Store SRTP session by transport ID (MID)
       _srtpSessionsByMid[transport.id] = srtpSession;
-      _log.fine('SRTP session created for transport ${transport.id}');
+      if (kWebRtcLog) _log.fine('SRTP session created for transport ${transport.id}');
 
       // Find transceivers using this transport and update their SRTP sessions
       final mids = getMidsForTransport(transport.id);
@@ -181,13 +182,13 @@ class SecureTransportManager {
 
     final srtpSession = _createSrtpSessionFromDtls(dtlsSocket);
     if (srtpSession == null) {
-      _log.fine('SRTP keys not available for transport ${transport.id}');
+      if (kWebRtcLog) _log.fine('SRTP keys not available for transport ${transport.id}');
       return;
     }
 
     // Store SRTP session by transport ID (MID)
     _srtpSessionsByMid[transport.id] = srtpSession;
-    _log.fine(
+    if (kWebRtcLog) _log.fine(
         'SRTP session created for transport ${transport.id} (per-transport setup)');
 
     // Find transceivers using this transport and update their SRTP sessions
@@ -196,7 +197,7 @@ class SecureTransportManager {
       final rtpSession = rtpSessions[mid];
       if (rtpSession != null) {
         rtpSession.srtpSession = srtpSession;
-        _log.fine('Assigned SRTP session to RTP session for mid=$mid');
+        if (kWebRtcLog) _log.fine('Assigned SRTP session to RTP session for mid=$mid');
       }
     }
   }
@@ -233,7 +234,7 @@ class SecureTransportManager {
         srtpContext.remoteMasterKey == null ||
         srtpContext.remoteMasterSalt == null ||
         srtpContext.profile == null) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'SRTP keys not available - localKey=${srtpContext.localMasterKey != null}, '
           'localSalt=${srtpContext.localMasterSalt != null}, '
           'remoteKey=${srtpContext.remoteMasterKey != null}, '
@@ -280,7 +281,7 @@ class SecureTransportManager {
     }
 
     if (_iceGatheringState != newState) {
-      _log.fine('ICE gathering state: $_iceGatheringState -> $newState');
+      if (kWebRtcLog) _log.fine('ICE gathering state: $_iceGatheringState -> $newState');
       _iceGatheringState = newState;
       if (!_iceGatheringStateController.isClosed) {
         _iceGatheringStateController.add(newState);
@@ -330,7 +331,7 @@ class SecureTransportManager {
     }
 
     if (_iceConnectionState != newState) {
-      _log.fine('ICE connection state: $_iceConnectionState -> $newState');
+      if (kWebRtcLog) _log.fine('ICE connection state: $_iceConnectionState -> $newState');
       _iceConnectionState = newState;
       if (!_iceConnectionStateController.isClosed) {
         _iceConnectionStateController.add(newState);
@@ -365,7 +366,7 @@ class SecureTransportManager {
     }
 
     if (_connectionState != newState) {
-      _log.fine('Connection state: $_connectionState -> $newState');
+      if (kWebRtcLog) _log.fine('Connection state: $_connectionState -> $newState');
       _connectionState = newState;
       if (!_connectionStateController.isClosed) {
         _connectionStateController.add(newState);
@@ -377,7 +378,7 @@ class SecureTransportManager {
   /// Reference: werift SecureTransportManager.setConnectionState
   void setConnectionState(PeerConnectionState state) {
     if (_connectionState != state) {
-      _log.fine('Connection state (direct): $_connectionState -> $state');
+      if (kWebRtcLog) _log.fine('Connection state (direct): $_connectionState -> $state');
       _connectionState = state;
       if (!_connectionStateController.isClosed) {
         _connectionStateController.add(state);
@@ -388,7 +389,7 @@ class SecureTransportManager {
   /// Set ICE connection state directly (for single transport case).
   void setIceConnectionState(IceConnectionState state) {
     if (_iceConnectionState != state) {
-      _log.fine(
+      if (kWebRtcLog) _log.fine(
           'ICE connection state (direct): $_iceConnectionState -> $state');
       _iceConnectionState = state;
       if (!_iceConnectionStateController.isClosed) {
@@ -400,7 +401,7 @@ class SecureTransportManager {
   /// Set ICE gathering state directly (for single transport case).
   void setIceGatheringState(IceGatheringState state) {
     if (_iceGatheringState != state) {
-      _log.fine('ICE gathering state (direct): $_iceGatheringState -> $state');
+      if (kWebRtcLog) _log.fine('ICE gathering state (direct): $_iceGatheringState -> $state');
       _iceGatheringState = state;
       if (!_iceGatheringStateController.isClosed) {
         _iceGatheringStateController.add(state);

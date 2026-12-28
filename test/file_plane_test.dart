@@ -7,6 +7,9 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 
+final _t = Stopwatch()..start();
+const verbose = bool.fromEnvironment('V');
+
 class _Wire implements RnsInterface {
   _Wire(this.label);
   @override
@@ -64,6 +67,7 @@ class _Host {
       onDepositOffer: (sha, size, ext, pub, sig, link) => verdict,
       onDepositStore: (sha, bytes, origin, tier, ext) => stored.add(bytes),
       onProgress: node.noteProgress,
+      log: (m) => verbose ? print('${_t.elapsedMilliseconds} $m') : null,
     ));
     expect(node.plane, isNotNull);
   }
@@ -206,11 +210,14 @@ void main() {
   test('direct lanes are the plane\'s own: the hub is spared and the host sees '
       'no packet of them', () async {
     await meet(direct: true);
-    expect((await load()).$1, isTrue);
-    // The lane may come up while the last pieces do; the next file uses it.
-    final label = await a.t.awaitPath(
-        b.node.filesDestHash, const Duration(seconds: 15),
-        until: (e) => e.via.startsWith(DirectLanes.labelOf('')));
+    // The lane may come up after the last piece did; the next file uses it.
+    var label = false;
+    for (var i = 0; i < 8 && !label; i++) {
+      expect((await load()).$1, isTrue);
+      label = await a.t.awaitPath(
+          b.node.filesDestHash, const Duration(seconds: 2),
+          until: (e) => e.via.startsWith(DirectLanes.labelOf('')));
+    }
     expect(label, isTrue);
     final before = wires[3].bytes + wires[1].bytes;
     expect((await load()).$1, isTrue);
