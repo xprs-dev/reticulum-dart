@@ -1149,11 +1149,12 @@ class RnsTransport implements RnsInterfaceRegistry {
     final idHex = _hex(existing.identity.hash);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 
-    // The peer IS still on the pinned interface — this copy proves it. Refresh
-    // the pin's liveness even when nothing needs repointing, so hub-first races
-    // stop accumulating misses toward a false demotion.
+    // The peer IS still on the pinned interface — a copy straight from it
+    // proves it. Refresh the pin's liveness even when nothing needs repointing,
+    // so hub-first races stop accumulating misses toward a false demotion.
+    final direct = p.hops == 0; // straight from the peer
     final pin = _identityFastVia[idHex];
-    if (pin != null && pin.label == via) {
+    if (pin != null && pin.label == via && direct) {
       pin.heardMs = nowMs;
       pin.misses = 0;
     }
@@ -1167,7 +1168,6 @@ class RnsTransport implements RnsInterfaceRegistry {
     // over Bluetooth right next to us, was addressed through an internet hub —
     // because tcp outranks ble — and every message to it timed out while the
     // device sat there announcing itself a metre away.
-    final direct = p.hops == 0;             // straight from the peer
     final existingDirect = existing.hops <= 1;
     // Never trade a neighbour we hear ourselves for a relayed copy of it, however
     // fast the relay's medium: the relay may have no way to reach that peer at
@@ -1209,9 +1209,13 @@ class RnsTransport implements RnsInterfaceRegistry {
     // And the identity-level work a fresh announce would have done: pin the
     // fast interface and pull every sibling destination of this peer onto it,
     // so the NEXT link request (which follows its own dest's path) goes local.
-    if (pin == null ||
-        _speedRank(via) > _speedRank(pin.label) ||
-        (direct && !existingDirect)) {
+    // Only for a peer heard directly, as there: a server that passes a hub's
+    // client on over the LAN made that client a neighbour here, and a film's
+    // only source was spoken to on a wire it is not on (TANK2, 2026-12-28).
+    if (direct &&
+        (pin == null ||
+            _speedRank(via) > _speedRank(pin.label) ||
+            !existingDirect)) {
       _identityFastVia[idHex] = _FastVia(via, nowMs);
       for (final e in _paths.values) {
         if (_hex(e.identity.hash) == idHex &&

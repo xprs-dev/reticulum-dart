@@ -99,6 +99,37 @@ void main() {
           reason: 'a relayed copy must not shadow the peer we hear ourselves');
     });
 
+    test('a copy passed on over the LAN does not make the peer a neighbour',
+        () async {
+      final t = RnsTransport(transportId: Uint8List(16))
+        ..addInterface(_Iface('tcp', _rankTcp))
+        ..addInterface(_Iface('lan', 3));
+      for (final n in const ['peer', 'files']) {
+        t.priorityAnnounceNames.add(RnsDestination.nameHash('pathtest', [n])
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join());
+      }
+      final id = await RnsIdentity.generate();
+      final one = await _announce(id);
+      final two = await RnsAnnounceBuilder.build(id, 'pathtest', const ['files']);
+      for (final p in [one, two]) {
+        await t.ingest(_transported(p), 'tcp');
+      }
+      // A server beside us passes on what it heard of a client of its hub.
+      await t.ingest(_transported(one), 'lan');
+      for (final p in [one, two]) {
+        final e = t.pathFor(p.destHash)!;
+        expect(e.hops, 2);
+        expect(e.nextHop, _hubId, reason: 'somebody has to pass it on');
+      }
+      expect(t.pathFor(two.destHash)!.via, 'tcp',
+          reason: 'nothing of this one was heard on the LAN');
+      // And a later announce of it is not taken for a neighbour either.
+      final again = await RnsAnnounceBuilder.build(id, 'pathtest', const ['files']);
+      await t.ingest(_transported(again), 'tcp');
+      expect(t.pathFor(two.destHash)!.nextHop, _hubId);
+    });
+
     // Among paths of the SAME directness, the faster medium still wins — that
     // rule was right and stays.
     test('between two direct paths the faster medium still wins', () async {
