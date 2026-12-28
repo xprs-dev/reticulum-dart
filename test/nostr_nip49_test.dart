@@ -26,7 +26,10 @@ void main() {
     expect(s, startsWith('ncryptsec1'));
     expect(await Nip49.open(s, ['abc' * 20, 'Abc' * 19]), isNull);
     expect((await Nip49.open(s, ['Abc' * 20]))!.$1, k);
-    expect(await Nip49.open('${s.substring(0, s.length - 1)}q', ['Abc' * 20]),
+    // Another last letter: a fixed one is the same in one run of 32.
+    final other = s.endsWith('q') ? 'p' : 'q';
+    expect(
+        await Nip49.open('${s.substring(0, s.length - 1)}$other', ['Abc' * 20]),
         isNull);
     expect(await Nip49.open('nsec1nothing', ['x']), isNull);
   });

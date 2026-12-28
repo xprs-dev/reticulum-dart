@@ -15,6 +15,7 @@ import '../reticulum/rns_resource.dart' show kMaxEfficientSize;
 import '../reticulum/rns_transport_engine.dart';
 import 'file_node.dart';
 import 'file_plane.dart';
+import 'serve_quota.dart';
 import 'file_transfer.dart';
 import 'partial_store.dart';
 import 'piece_swarm.dart';
@@ -360,6 +361,11 @@ class _Work {
     node = FileTransferNode(
       identity: id,
       source: const EmptyFileSource(),
+      // Whether something may be served is the host's to say, and it counts
+      // ([_AskSource]). Without this the node made itself a second limit, the
+      // default one: every device gave 512 MB a day and then nothing, a
+      // desktop on mains power too (2026-12-28, a 1 GB torrent).
+      serveQuota: ServeQuota.none(),
       sourceFor: (link) {
         _served++;
         return _AskSource(asks, link);
