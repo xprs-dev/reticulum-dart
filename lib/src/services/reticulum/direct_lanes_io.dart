@@ -259,10 +259,19 @@ class _Conn {
   int _lastMs = 0;
   final Stopwatch _t = Stopwatch()..start();
 
-  Future<void> start(Uint8List? offer, Duration within) async {
+  void _until(Duration within) {
+    _deadline?.cancel();
     _deadline = Timer(within, () => end('not up in ${within.inSeconds} s '
         '(ice ${pc?.iceConnectionState.name}, '
         'connection ${pc?.connectionState.name})'));
+  }
+
+  Duration _within = Duration.zero;
+
+  Future<void> start(Uint8List? offer, Duration within) async {
+    _within = within;
+    // An offer first waits for its answer.
+    _until(offer == null ? within * 2 : within);
     try {
       final p = pc = RTCPeerConnection(RtcConfiguration(
           // Asked twice. Our own hub answers in a fraction of it, except
@@ -319,6 +328,7 @@ class _Conn {
   }
 
   Future<void> accept(Uint8List answer) async {
+    if (!_up && !_ended) _until(_within);
     try {
       if (!await _remote(answer, 'answer')) end('not an answer');
     } catch (e) {

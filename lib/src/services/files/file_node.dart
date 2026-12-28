@@ -86,6 +86,7 @@ class _PieceEntry {
   /// The holder was offered a direct lane over this link and has not answered
   /// yet: whoever is done with the link leaves it open until then.
   bool offering = false, closeAfter = false;
+  bool offeredTwice = false;
   _PieceEntry(this.link, this.session);
 }
 
@@ -1377,6 +1378,10 @@ class FileTransferNode {
 
   /// A holder that could not be reached directly is asked again after this.
   static Duration directAgain = const Duration(minutes: 10);
+
+  /// One that did not answer the offer is asked once more after this, while
+  /// the link is there: late or lost is not a no.
+  static Duration directUnheard = const Duration(seconds: 30);
   final Map<String, int> _directAsked = {}; // destination -> when
 
   /// Offers the holder at the end of [e] a direct lane, and moves what is
@@ -1397,20 +1402,31 @@ class FileTransferNode {
     // the question, and nobody asked again for [directAgain]: one download in
     // two of 6 MiB on a fast way left all that followed on the hub.
     e.offering = true;
+    var unheard = false;
     Uint8List? answer;
     try {
       final signal = await d.lanes.offer(id);
       if (signal != null && !e.dead) {
         send(e.session.askDirect(signal).pack());
-        answer = await e.session.direct!.future.timeout(DirectLanes.upWithin);
+        answer = await e.session.direct!.future.timeout(DirectLanes.answerWithin);
       }
     } on TimeoutException {
-      // It does not know the question, or the link is gone.
+      // It does not know the question, the link is gone, or the answer is
+      // behind too much else.
+      unheard = true;
     }
     e.offering = false;
     if (answer == null) {
       if (e.dead) _directAsked.remove(key); // the next file may ask
       d.lanes.drop(DirectLanes.labelOf(id));
+      if (unheard && !e.dead && !e.offeredTwice) {
+        e.offeredTwice = true;
+        Timer(directUnheard, () {
+          if (e.dead || e.lane != null || e.moved) return;
+          _directAsked.remove(key);
+          unawaited(_goDirect(e));
+        });
+      }
     }
     if (e.closeAfter) _closePiecePeer(e);
     if (answer == null) return;

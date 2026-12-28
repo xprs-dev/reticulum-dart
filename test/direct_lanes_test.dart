@@ -65,9 +65,30 @@ class _Whole implements FileSource, RangedFileSource {
       PieceMask.full(file.length, pieceSize);
 }
 
+/// The lanes of a device whose first [lost] questions never got here.
+class _Deaf implements DirectLanes {
+  _Deaf(this.of, this.lost);
+  final DirectLanes of;
+  int lost, asked = 0;
+  @override
+  Future<Uint8List?> answer(String id, Uint8List offer) => asked++ < lost
+      ? Completer<Uint8List?>().future
+      : of.answer(id, offer);
+  @override
+  Future<Uint8List?> offer(String id) => of.offer(id);
+  @override
+  Future<bool> accept(String id, Uint8List answer) => of.accept(id, answer);
+  @override
+  int get open => of.open;
+  @override
+  void drop(String label) => of.drop(label);
+  @override
+  void close() => of.close();
+}
+
 /// One device: a transport, a file node and its lanes, as the host wires them.
 class _Device {
-  _Device(this.id, FileSource source) {
+  _Device(this.id, FileSource source, {int lost = 0}) {
     lanes = DirectLanes.create(DirectLaneEvents(
       onUp: (lane, offered) async {
         t.addInterface(lane);
@@ -81,6 +102,7 @@ class _Device {
       },
       onPacket: hear,
     ), log: (m) => print('${DateTime.now().toIso8601String().substring(14, 23)} $m'))!;
+    if (lost > 0) lanes = _Deaf(lanes, lost);
     node = FileTransferNode(
       identity: id,
       source: source,
@@ -107,7 +129,7 @@ class _Device {
 
   final RnsIdentity id;
   final RnsTransport t = RnsTransport();
-  late final DirectLanes lanes;
+  late DirectLanes lanes;
   late final FileTransferNode node;
 
   Future<void> hear(Uint8List raw, String via) async {
@@ -201,8 +223,9 @@ void main() {
     expect(await heard.future.timeout(const Duration(seconds: 5)), raw);
   }, timeout: const Timeout(Duration(seconds: 60)));
 
-  test('a download starts through the hub, goes on over the direct lane, and '
-      'is whole when the lane closes under it', () async {
+  /// A file fetched through a hub and a lane, which closes under it; the
+  /// first [lost] offers of a lane are never answered.
+  Future<void> moves({int lost = 0}) async {
     final file = Uint8List(12 << 20);
     for (var i = 0, x = 7; i < file.length; i++) {
       x = (1103515245 * x + 12345) & 0x7fffffff;
@@ -210,7 +233,7 @@ void main() {
     }
     const pieceSize = 1 << 18;
     final a = _Device(await RnsIdentity.generate(), const EmptyFileSource());
-    final b = _Device(await RnsIdentity.generate(), _Whole(file));
+    final b = _Device(await RnsIdentity.generate(), _Whole(file), lost: lost);
     addTearDown(a.lanes.close);
     addTearDown(b.lanes.close);
     final hub = RnsTransport()..transportId = (await RnsIdentity.generate()).hash;
@@ -268,5 +291,21 @@ void main() {
     expect(pieces - onLane, greaterThan(0), reason: 'and began on the hub');
     expect(a.lanes.open, 0);
     expect(wires[1].bytes, lessThan(file.length), reason: 'the hub was spared');
+    if (lost > 0) expect((b.lanes as _Deaf).asked, lost + 1);
+  }
+
+  test('a download starts through the hub, goes on over the direct lane, and '
+      'is whole when the lane closes under it', moves,
+      timeout: const Timeout(Duration(minutes: 2)));
+
+  test('an offer nobody answered is made once more', () async {
+    final was = (DirectLanes.upWithin, FileTransferNode.directUnheard);
+    DirectLanes.upWithin = const Duration(seconds: 1);
+    FileTransferNode.directUnheard = const Duration(milliseconds: 500);
+    addTearDown(() {
+      DirectLanes.upWithin = was.$1;
+      FileTransferNode.directUnheard = was.$2;
+    });
+    await moves(lost: 1);
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

@@ -69,8 +69,13 @@ abstract class DirectLanes {
   /// How many may be open or opening at once.
   static int most = 8;
 
-  /// How long a lane has to come up, and how long one stays without traffic.
+  /// How long a lane has to come up once both sides know each other, and how
+  /// long one stays without traffic.
   static Duration upWithin = const Duration(seconds: 20);
+
+  /// How long the answer to an offer is waited for. It comes over the link
+  /// whose traffic the lane is to take away, behind all of it.
+  static Duration get answerWithin => upWithin * 2;
   static Duration idle = const Duration(minutes: 2);
 
   /// Starts lane [id]; the signal for the other side, or null.
