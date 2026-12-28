@@ -15,6 +15,10 @@ Changed here:
   never met: the first packet each way finds the other router closed.
 - the same file: the controlled side answers on the way the other side's
   data comes (`_follow`); the two could settle on different ones.
+- the same file: the other side's check makes the pair of the socket it came
+  in on, not the first pair with its address; and our own checks go on until
+  one is answered. With cable and Wi-Fi at once, one connection in three was
+  sent out on the network that did not reach the other device.
 - the same file: a packet the system does not take yet waits
   (`_sendWaiting`) instead of being dropped. On Windows that was every
   second packet sent right after another, the handshake among them.

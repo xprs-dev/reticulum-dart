@@ -843,17 +843,26 @@ class RnsTransport implements RnsInterfaceRegistry {
     // overlay refused nearly every other ask: a station's beacon named where
     // to write to it every minute and its path was asked for once in eight
     // (measured 2026-10-16). A forced ask (somebody is waiting) goes first.
+    // Somebody waits for it now: to the front, also when it is in the line
+    // already for nobody in particular. A phone's line is never empty: the
+    // address of a film's only source, asked for at its end, left 26 s later,
+    // when the player had stopped waiting for it (TANK2, 2026-12-28).
+    if (force) _askQueue.removeWhere((d) => _eq(d, destHash));
     if (!_askQueue.any((d) => _eq(d, destHash))) {
       if (_askQueue.length >= _askesPerMinute) {
         if (!force) {
           _askSuppressed++;
           return;
         }
-        _askQueue.removeLast();
+        _askNow.remove(_hex(_askQueue.removeLast()));
         _askSuppressed++;
       }
       if (force) {
         _askQueue.insert(0, destHash);
+        _askNow.add(key);
+        // Sooner than the timer set for the others of a full minute.
+        _askTimer?.cancel();
+        _askTimer = null;
       } else {
         _askQueue.add(destHash);
       }
@@ -864,6 +873,10 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// The gap between two path requests leaving this node.
   Duration pathRequestPace = const Duration(milliseconds: 600);
   final List<Uint8List> _askQueue = [];
+
+  /// The waiting ones somebody waits for: held to the pace, not to the cap of
+  /// a minute, which the asks nobody waits for use up.
+  final Set<String> _askNow = {};
   int _askLastMs = 0;
   Timer? _askTimer;
 
@@ -872,7 +885,8 @@ class RnsTransport implements RnsInterfaceRegistry {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _askAt.removeWhere((t) => nowMs - t > 60000);
     var wait = _askLastMs + pathRequestPace.inMilliseconds - nowMs;
-    if (_askAt.length >= _askesPerMinute) {
+    final head = _hex(_askQueue.first);
+    if (_askAt.length >= _askesPerMinute && !_askNow.contains(head)) {
       final free = _askAt.first + 60000 - nowMs + 1;
       if (free > wait) wait = free;
     }
@@ -885,6 +899,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
     _askLastMs = nowMs;
     _askAt.add(nowMs);
+    _askNow.remove(head);
     _sendPathRequest(_askQueue.removeAt(0));
     _askPump();
   }

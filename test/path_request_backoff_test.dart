@@ -91,6 +91,25 @@ void main() {
     expect(iface.sent.length, 2);
   });
 
+  test('what somebody waits for goes before a full line, and past its cap', () async {
+    Uint8List asked(Uint8List raw) =>
+        Uint8List.sublistView(RnsPacket.parse(raw)!.data, 0, 16);
+    t.pathRequestPace = const Duration(milliseconds: 20);
+    for (var d = 0; d < 60; d++) {
+      t.requestPath(dest(0x40 + d));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    final before = iface.sent.length;
+    expect(before, lessThan(30), reason: 'the minute is used up');
+    t.requestPath(dest(0x40 + 25), force: true); // in the line already
+    t.requestPath(dest(0xEE), force: true); // new
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect([for (final r in iface.sent.skip(before)) asked(r).first],
+        unorderedEquals([0x40 + 25, 0xEE]));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(iface.sent.length, before + 2, reason: 'the others still wait');
+  });
+
   test('an answered destination may be asked again immediately', () async {
     final id = await RnsIdentity.generate();
     final ann = await RnsAnnounceBuilder.build(id, 'backoff', const ['peer']);

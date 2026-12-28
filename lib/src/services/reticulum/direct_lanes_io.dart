@@ -259,7 +259,9 @@ class _Conn {
   final Stopwatch _t = Stopwatch()..start();
 
   Future<void> start(Uint8List? offer, Duration within) async {
-    _deadline = Timer(within, () => end('not up in ${within.inSeconds} s'));
+    _deadline = Timer(within, () => end('not up in ${within.inSeconds} s '
+        '(ice ${pc?.iceConnectionState.name}, '
+        'connection ${pc?.connectionState.name})'));
     try {
       final p = pc = RTCPeerConnection(RtcConfiguration(
           // Asked twice; our own hub answers in a fraction of it.

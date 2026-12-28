@@ -243,6 +243,11 @@ class IceConnectionImpl implements IceConnection {
   final List<CandidatePair> _checkList = [];
   CandidatePair? _nominated;
 
+  /// One of our own checks was answered: a way known to work in both
+  /// directions. A pair made by the other side's check alone is used until
+  /// then, and the checks go on.
+  bool _answered = false;
+
   bool _localCandidatesEnd = false;
   bool _remoteCandidatesEnd = false;
 
@@ -1255,7 +1260,7 @@ class IceConnectionImpl implements IceConnection {
     // When receiving a STUN request, handle it as a triggered check regardless
     // of ICE role. This ensures both sides see the pair as succeeded.
     // Note: werift always calls checkIncoming regardless of role
-    _handleTriggeredCheck(address.address, port);
+    _handleTriggeredCheck(address.address, port, receivingSocket);
 
     // CRITICAL: Send response from the SAME socket that received the request.
     // This is required for NAT traversal - the response must come from the same
@@ -1456,11 +1461,19 @@ class IceConnectionImpl implements IceConnection {
 
   /// Handle a triggered check - when controlled agent receives a check from controlling
   /// This allows the controlled agent to succeed connectivity based on the controlling agent's check
-  void _handleTriggeredCheck(String remoteHost, int remotePort) {
+  ///
+  /// [socket] is where it came in: the pair is that of this socket. The first
+  /// pair with the same remote address could be another network of ours (cable
+  /// beside Wi-Fi) that does not reach it at all.
+  void _handleTriggeredCheck(String remoteHost, int remotePort,
+      [RawDatagramSocket? socket]) {
+    bool here(RTCIceCandidate local) =>
+        socket == null || identical(_sockets[local.foundation], socket);
     // Find the candidate pair matching this remote address
     for (final pair in _checkList) {
       if (pair.remoteCandidate.host == remoteHost &&
-          pair.remoteCandidate.port == remotePort) {
+          pair.remoteCandidate.port == remotePort &&
+          here(pair.localCandidate)) {
         // Mark this pair as succeeded (we received a valid check and responded)
         if (pair.state != CandidatePairState.succeeded) {
           if (kWebRtcLog) _log.fine(' Triggered check succeeded for $remoteHost:$remotePort');
@@ -1503,6 +1516,7 @@ class IceConnectionImpl implements IceConnection {
 
     // Create pairs with all local candidates
     for (final localCandidate in _localCandidates) {
+      if (!here(localCandidate)) continue;
       final pairId =
           '${localCandidate.foundation}-${prflxCandidate.foundation}';
       final pair = CandidatePair(
@@ -1692,7 +1706,7 @@ class IceConnectionImpl implements IceConnection {
       Timer? again;
       void repeat() {
         again = Timer(wait, () {
-          if (completer.isCompleted || _nominated != null || isRelay) return;
+          if (completer.isCompleted || _answered || isRelay) return;
           _trySendDatagram(
               socket!, requestBytes, remoteAddr, remoteCandidate.port);
           if (wait < const Duration(milliseconds: 1600)) wait *= 2;
@@ -1714,6 +1728,7 @@ class IceConnectionImpl implements IceConnection {
 
         // Check if response is successful
         if (response.messageClass == StunClass.successResponse) {
+          _answered = true;
           pair.stats.packetsReceived++;
 
           // Calculate RTT
@@ -2389,6 +2404,7 @@ class IceConnectionImpl implements IceConnection {
     _remoteCandidates.clear();
     _checkList.clear();
     _nominated = null;
+    _answered = false;
     _localCandidatesEnd = false;
     _remoteCandidatesEnd = false;
     _earlyChecks.clear();

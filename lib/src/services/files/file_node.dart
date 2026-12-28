@@ -82,6 +82,10 @@ class _PieceEntry {
 
   /// The direct lane it runs over.
   String? lane;
+
+  /// The holder was offered a direct lane over this link and has not answered
+  /// yet: whoever is done with the link leaves it open until then.
+  bool offering = false, closeAfter = false;
   _PieceEntry(this.link, this.session);
 }
 
@@ -105,7 +109,9 @@ class _LinkPeer implements SwarmPeer {
   @override
   Future<void> refresh() => node._refreshPiecePeer(entry, pieceSize);
   @override
-  void close() => node._closePiecePeer(entry);
+  void close() => entry.offering
+      ? entry.closeAfter = true
+      : node._closePiecePeer(entry);
 }
 
 /// The direct lanes, and what the file node asks its host about them.
@@ -1385,19 +1391,27 @@ class FileTransferNode {
     if (_directAsked.length > 256) _directAsked.clear();
     _directAsked[key] = now;
     final id = _hex(e.link.linkId!).substring(0, 16);
-    final signal = await d.lanes.offer(id);
-    if (signal == null || e.dead) {
-      // The file was here before the signal was: the next one may ask.
-      if (e.dead) _directAsked.remove(key);
-      return;
-    }
-    send(e.session.askDirect(signal).pack());
-    final Uint8List answer;
+    // A small file is often here before the answer is. Its link closed under
+    // the question, and nobody asked again for [directAgain]: one download in
+    // two of 6 MiB on a fast way left all that followed on the hub.
+    e.offering = true;
+    Uint8List? answer;
     try {
-      answer = await e.session.direct!.future.timeout(DirectLanes.upWithin);
+      final signal = await d.lanes.offer(id);
+      if (signal != null && !e.dead) {
+        send(e.session.askDirect(signal).pack());
+        answer = await e.session.direct!.future.timeout(DirectLanes.upWithin);
+      }
     } on TimeoutException {
-      return; // it does not know the question, or the link is gone
+      // It does not know the question, or the link is gone.
     }
+    e.offering = false;
+    if (answer == null) {
+      if (e.dead) _directAsked.remove(key); // the next file may ask
+      d.lanes.drop(DirectLanes.labelOf(id));
+    }
+    if (e.closeAfter) _closePiecePeer(e);
+    if (answer == null) return;
     if (answer.isEmpty || !await d.lanes.accept(id, answer)) return;
     // The holder says on the lane who it is; from then on the path to it is
     // the lane.
