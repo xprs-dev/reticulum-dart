@@ -264,6 +264,8 @@ class _FarPeer implements SwarmPeer {
   PieceMask? mask;
   @override
   bool dead = false;
+  @override
+  bool direct = false;
 
   Object? _state(Object? a) {
     if (a is! List) {
@@ -282,6 +284,7 @@ class _FarPeer implements SwarmPeer {
     if (a is! List) return null;
     final b = _take(a[2]);
     if (b != null && a[3] is bool) FilePlane.pieceVerdict[b] = a[3] as bool;
+    direct = a[4] as bool;
     return b;
   }
 
@@ -489,6 +492,7 @@ class _Work {
           _maskOut(e.peer.mask),
           b == null ? null : _give(b),
           good,
+          e.peer.direct,
         ];
       case 'again':
         final e = _peers[m[2]];

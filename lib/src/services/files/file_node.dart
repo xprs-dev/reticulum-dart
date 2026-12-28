@@ -101,6 +101,8 @@ class _LinkPeer implements SwarmPeer {
   @override
   bool get dead => entry.dead;
   @override
+  bool get direct => entry.lane != null;
+  @override
   Future<Uint8List?> range(int offset, int length) async {
     final b = await node._requestRange(entry, offset, length);
     if (entry.moved) node._closePiecePeer(entry);

@@ -43,6 +43,10 @@ class _Holder {
   int? dropAfter;
   bool down = false;
   bool lies = false;
+  bool direct = false;
+
+  /// How long a piece takes.
+  Duration takes = const Duration(milliseconds: 1);
 }
 
 class _Peer implements SwarmPeer {
@@ -55,6 +59,8 @@ class _Peer implements SwarmPeer {
   PieceMask? mask;
   @override
   bool dead = false;
+  @override
+  bool get direct => h.direct;
   void _say() {
     mask = PieceMask.empty(h.file.bytes.length, ps);
     for (final i in h.has) {
@@ -67,7 +73,7 @@ class _Peer implements SwarmPeer {
     final piece = offset ~/ ps;
     h.asked.add(piece);
     h.most = max(h.most, ++h.busy);
-    await Future<void>.delayed(const Duration(milliseconds: 1));
+    await Future<void>.delayed(h.takes);
     h.busy--;
     if (h.down || (h.dropAfter != null && _given >= h.dropAfter!)) {
       dead = true;
@@ -209,6 +215,45 @@ void main() {
     expect(await done, isTrue);
     expect(out, f.bytes);
     expect(a.opened, 1, reason: 'the same link all along');
+  });
+
+  test('more holders than places: each gets a try, the slow ones leave',
+      () async {
+    PieceSwarm.trial = const Duration(milliseconds: 40);
+    addTearDown(() => PieceSwarm.trial = const Duration(seconds: 6));
+    final f = _File(400);
+    final slow = _Holder(f)..takes = const Duration(milliseconds: 25);
+    final slower = _Holder(f)..takes = const Duration(milliseconds: 50);
+    final quick = _Holder(f)..takes = const Duration(milliseconds: 2);
+    final direct = _Holder(f)
+      ..takes = const Duration(milliseconds: 2)
+      ..direct = true;
+    final (s, out, got) =
+        swarm(f, [slow, slower, quick, direct], maxPeers: 2, perSource: 2);
+    s.add([for (final i in ids) SwarmSource(i)]);
+    expect(await s.run(), isTrue);
+    expect(out, f.bytes);
+    expect(got, hasLength(400));
+    expect(quick.asked.length, greaterThan(100));
+    expect(direct.asked.length, greaterThan(100));
+    expect(slow.asked.length + slower.asked.length, lessThan(100));
+    final by = {for (final x in s.sources) x.identity.hexHash: x};
+    expect(by[ids[3].hexHash]!.directBytes, by[ids[3].hexHash]!.bytes);
+    expect(by[ids[2].hexHash]!.directBytes, 0);
+  });
+
+  test('few holders, or equal ones: nobody has to leave', () async {
+    PieceSwarm.trial = const Duration(milliseconds: 20);
+    addTearDown(() => PieceSwarm.trial = const Duration(seconds: 6));
+    final f = _File(200);
+    final all = [
+      for (var i = 0; i < 4; i++)
+        _Holder(f)..takes = const Duration(milliseconds: 3)
+    ];
+    final (s, _, _) = swarm(f, all, maxPeers: 4);
+    s.add([for (final i in ids) SwarmSource(i)]);
+    expect(await s.run(), isTrue);
+    expect([for (final h in all) h.opened], everyElement(1));
   });
 
   test('a costly source gives only what no better one has', () async {

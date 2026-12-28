@@ -15,6 +15,9 @@
  *     mobile data: a higher [SwarmSource.tier]) is asked only for what no
  *     better one connected has. Among equals the faster one simply comes
  *     back for the next piece sooner.
+ *   - With more holders than places ([PieceSwarm.maxPeers]) each gets a try:
+ *     the slowest one connected makes room for one not tried yet, and later
+ *     for one that was faster ([PieceSwarm._makeRoom]).
  *   - [PieceOrder.any] takes the rarest pieces first, which is what keeps a
  *     swarm alive; [PieceOrder.sequential] takes them in order from
  *     [PieceSwarm.head], which is what playing needs. Both may be changed
@@ -47,6 +50,9 @@ abstract class SwarmPeer {
   /// Its link is gone.
   bool get dead;
 
+  /// It is spoken to directly, not through a hub.
+  bool get direct;
+
   /// Bytes `[offset, offset+length)`, or null (nothing came, link lost).
   Future<Uint8List?> range(int offset, int length);
 
@@ -62,8 +68,13 @@ class SwarmSourceStatus {
   final bool connected;
   final int bytes;
   final int have; // pieces it says it has
+
+  /// The connection to it is a direct one now, and what came directly.
+  final bool direct;
+  final int directBytes;
   const SwarmSourceStatus(
-      this.identity, this.tier, this.connected, this.bytes, this.have);
+      this.identity, this.tier, this.connected, this.bytes, this.have,
+      {this.direct = false, this.directBytes = 0});
 }
 
 /// One request at a time to a source; it has [PieceSwarm.perSource] of them.
@@ -78,7 +89,15 @@ class _Slot {
   bool banned = false; // it sent bytes that are not the piece
   int? piece; // what it is asked for now
   int fails = 0; // opens or requests in a row that brought nothing
-  int bytes = 0;
+  int bytes = 0, directBytes = 0;
+
+  /// Since when it is connected and what it gave since; the rate (bytes a
+  /// second) of the last time it was, 0 when it never was.
+  int sinceMs = 0, sinceBytes = 0;
+  double rate = 0;
+
+  /// It makes room for another one after the piece it is on.
+  bool leaving = false;
   Timer? again;
   int askedHaveMs = 0;
 
@@ -190,7 +209,9 @@ class PieceSwarm {
                 s.source.tier,
                 _same(s).any((o) => o.live),
                 _same(s).fold(0, (n, o) => n + o.bytes),
-                _same(s).fold(0, (n, o) => max(n, o.peer?.mask?.held ?? 0)))
+                _same(s).fold(0, (n, o) => max(n, o.peer?.mask?.held ?? 0)),
+                direct: _same(s).any((o) => o.live && o.peer!.direct),
+                directBytes: _same(s).fold(0, (n, o) => n + o.directBytes))
       ];
 
   Iterable<_Slot> _same(_Slot s) =>
@@ -275,14 +296,21 @@ class PieceSwarm {
         ? a.nth.compareTo(b.nth)
         : a.source.tier != b.source.tier
             ? a.source.tier.compareTo(b.source.tier)
-            : a.fails.compareTo(b.fails));
+            : a.fails != b.fails
+                ? a.fails.compareTo(b.fails)
+                // Not tried yet before all others, then the fastest.
+                : _worth(b).compareTo(_worth(a)));
     for (final s in idle) {
       if (busy >= maxPeers * perSource) return;
       busy++;
       s.opening = true;
       unawaited(open(s.source).then((p) {
-        s.peer = p;
-        s.askedHaveMs = DateTime.now().millisecondsSinceEpoch;
+        s
+          ..peer = p
+          ..leaving = false
+          ..sinceBytes = 0
+          ..sinceMs = DateTime.now().millisecondsSinceEpoch
+          ..askedHaveMs = DateTime.now().millisecondsSinceEpoch;
       }, onError: (Object e) {
         log?.call('source not opened: $e');
       }).whenComplete(() {
@@ -295,6 +323,67 @@ class PieceSwarm {
         _settle();
       }));
     }
+  }
+
+  double _worth(_Slot s) => s.rate == 0 ? double.infinity : s.rate;
+
+  /// How long a source is watched before it is judged, and the least time
+  /// between two that make room.
+  static Duration trial = const Duration(seconds: 6);
+  int _roomMs = 0;
+
+  /// More holders than places: the slowest one connected, seen for [trial],
+  /// leaves for one that was never tried when it gives less than half of the
+  /// best, or for one that was clearly faster when it was connected. A holder
+  /// that has nothing we want gives nothing, and leaves the same way.
+  void _makeRoom() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _roomMs < trial.inMilliseconds) return;
+    final firsts = [for (final s in _slots) if (s.nth == 0 && !s.banned) s];
+    final live = [for (final s in firsts) if (_same(s).any((o) => o.live)) s];
+    if (live.length < maxPeers) return;
+    double rateOf(_Slot s) => _same(s).where((o) => o.sinceMs > 0).fold(
+        0.0, (r, o) => r + o.sinceBytes * 1000 / max(1, now - o.sinceMs));
+    final waiting = [
+      for (final s in firsts)
+        if (!live.contains(s) && !s.opening && s.again == null && s.fails < maxFails)
+          s
+    ]..sort((a, b) => a.source.tier != b.source.tier
+        ? a.source.tier.compareTo(b.source.tier)
+        : _worth(b).compareTo(_worth(a)));
+    if (waiting.isEmpty) return;
+    final next = waiting.first;
+    _Slot? worst;
+    var least = double.infinity, best = 0.0;
+    for (final s in live) {
+      final r = rateOf(s);
+      best = max(best, r);
+      if (now - s.sinceMs < trial.inMilliseconds) continue;
+      // Never a good one for a costly one.
+      if (s.source.tier < next.source.tier) continue;
+      if (r < least) {
+        least = r;
+        worst = s;
+      }
+    }
+    if (worst == null) return;
+    if (least >= (next.rate == 0 ? best / 2 : next.rate * 0.7)) return;
+    _roomMs = now;
+    log?.call('source ${worst.source.identity.hexHash.substring(0, 8)} '
+        '(${least ~/ 1000} kB/s, the best gives ${best ~/ 1000}) makes room '
+        'for ${next.source.identity.hexHash.substring(0, 8)}');
+    for (final o in _same(worst)) {
+      o.rate = max(1.0, least);
+      o.leaving = true;
+      if (o.piece == null) _leave(o);
+    }
+  }
+
+  void _leave(_Slot s) {
+    s.peer?.close();
+    s
+      ..peer = null
+      ..leaving = false;
   }
 
   /// Nothing came from [s]: its link is opened again a little later, longer
@@ -318,7 +407,7 @@ class PieceSwarm {
     }
     final free = [
       for (final s in _slots)
-        if (s.live && s.piece == null) s
+        if (s.live && s.piece == null && !s.leaving) s
     ]..sort((a, b) => a.source.tier.compareTo(b.source.tier));
     if (free.isEmpty) return;
     final left = count - _have;
@@ -417,6 +506,9 @@ class PieceSwarm {
       return _settle();
     }
     s.fails = 0;
+    s.sinceBytes += len;
+    final direct = s.peer?.direct ?? false;
+    if (s.leaving) _leave(s);
     if (has(piece)) {
       release();
       return _settle(); // the other answer was first
@@ -446,6 +538,8 @@ class PieceSwarm {
     if (has(piece)) return _settle();
     _mark(piece);
     s.bytes += len;
+    if (direct) s.directBytes += len;
+    _makeRoom();
     try {
       await accept(piece, bytes);
     } catch (e) {
