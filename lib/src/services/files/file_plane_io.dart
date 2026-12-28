@@ -545,7 +545,11 @@ class _Work {
       lanes: l,
       worth: (h) {
         final e = t.pathFor(h);
-        return e != null && e.hops > 1 && t.speedRankOf(e.via) == 2;
+        // Somebody passes it on: a hub, or a neighbour on the LAN that does
+        // (a phone at home heard a far device through the server beside it,
+        // and got 1 KB packets of it). Not over a radio.
+        final rank = e == null ? 0 : t.speedRankOf(e.via);
+        return e != null && e.hops > 1 && rank >= 2 && rank < 4;
       },
       laneOf: (h) {
         final via = t.pathFor(h)?.via ?? '';

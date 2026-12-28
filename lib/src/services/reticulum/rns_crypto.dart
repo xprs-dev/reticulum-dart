@@ -19,8 +19,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'aes_cbc.dart';
 import 'package:cryptography/cryptography.dart' as c;
-import 'package:pointycastle/export.dart' as pc;
 
 import '../../util/xprs_crypto.dart';
 
@@ -99,19 +99,6 @@ class RnsCrypto {
   }
 
   // ---- AES-256-CBC + PKCS7 (RNS/Cryptography/AES.py + PKCS7.py) ----
-
-  static Uint8List _aes256CbcRaw(
-      Uint8List key, Uint8List iv, Uint8List data, bool encrypt) {
-    if (key.length != 32) throw ArgumentError('AES-256 key must be 32 bytes');
-    final cipher = pc.CBCBlockCipher(pc.AESEngine())
-      ..init(encrypt, pc.ParametersWithIV(pc.KeyParameter(key), iv));
-    final out = Uint8List(data.length);
-    var off = 0;
-    while (off < data.length) {
-      off += cipher.processBlock(data, off, out, off);
-    }
-    return out;
-  }
 
   static Uint8List pkcs7Pad(Uint8List data, [int bs = 16]) {
     final n = bs - (data.length % bs);
@@ -533,20 +520,19 @@ Future<void> _cryptoWorkerMain(SendPort toMain) async {
 /// split into a 32-byte signing key and a 32-byte encryption key.
 class RnsToken {
   final Uint8List _signingKey;
-  final Uint8List _encryptionKey;
+  final AesCbcKey _aes;
 
   RnsToken(Uint8List key)
       : assert(key.length == 64, 'RNS token key must be 64 bytes'),
         _signingKey = Uint8List.sublistView(key, 0, 32),
-        _encryptionKey = Uint8List.sublistView(key, 32, 64);
+        _aes = AesCbcKey(Uint8List.sublistView(key, 32, 64));
 
   /// token = iv(16) + AES256CBC(PKCS7(plaintext)) + HMAC_SHA256(signing, iv+ct).
   /// [iv] is for deterministic testing only; production passes null (random).
   Uint8List encrypt(Uint8List plaintext, {Uint8List? iv}) {
     final theIv = iv ?? _randomBytes(16);
     if (theIv.length != 16) throw ArgumentError('IV must be 16 bytes');
-    final ct = RnsCrypto._aes256CbcRaw(
-        _encryptionKey, theIv, RnsCrypto.pkcs7Pad(plaintext), true);
+    final ct = _aes.encrypt(theIv, RnsCrypto.pkcs7Pad(plaintext));
     final signed = Uint8List(16 + ct.length)
       ..setRange(0, 16, theIv)
       ..setRange(16, 16 + ct.length, ct);
@@ -569,7 +555,7 @@ class RnsToken {
     final iv = Uint8List.sublistView(token, 0, 16);
     final ct = Uint8List.sublistView(token, 16, token.length - 32);
     return RnsCrypto.pkcs7Unpad(
-        RnsCrypto._aes256CbcRaw(_encryptionKey, iv, ct, false));
+        _aes.decrypt(iv, ct));
   }
 }
 
