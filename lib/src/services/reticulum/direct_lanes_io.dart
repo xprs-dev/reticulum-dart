@@ -265,8 +265,9 @@ class _Conn {
         'connection ${pc?.connectionState.name})'));
     try {
       final p = pc = RTCPeerConnection(RtcConfiguration(
-          // Asked twice; our own hub answers in a fraction of it.
-          stunTimeout: const Duration(milliseconds: 600),
+          // Asked twice. Our own hub answers in a fraction of it, except
+          // behind a line full of uploads, when a lane is worth the most.
+          stunTimeout: const Duration(milliseconds: 1000),
           iceServers: [
         if (stun.isNotEmpty) IceServer(urls: [for (final s in stun) 'stun:$s'])
           ]));
@@ -302,7 +303,7 @@ class _Conn {
       }
       await p.setLocalDescription(mine);
       if (p.iceGatheringState != IceGatheringState.complete) {
-        await gathered.timeout(const Duration(milliseconds: 1200),
+        await gathered.timeout(const Duration(milliseconds: 2200),
             onTimeout: () => IceGatheringState.complete);
       }
       // The end of the gathering is said before its last find is handed on:
