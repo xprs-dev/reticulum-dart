@@ -1083,6 +1083,58 @@ class IceConnectionImpl implements IceConnection {
   final Map<RawDatagramSocket, Queue<(Uint8List, InternetAddress, int)>>
       _waiting = {};
 
+  /// Addresses the system refuses to send to (no route, a firewall's no).
+  final Set<String> _nowhere = {};
+
+  /// Where each socket was opened: a closed one no longer says.
+  final Map<RawDatagramSocket, (InternetAddress, int)> _openedAt = {};
+  int _reopened = 0;
+
+  /// [old] is closed: Dart closes a datagram socket for good at the first
+  /// send the system refuses. One address of the other side with no way to it
+  /// ended the ways to all its others. It is opened again as it was, so a
+  /// router keeps its entry, and that address is not tried any more.
+  Future<void> _reopen(RawDatagramSocket old) async {
+    final at = _openedAt.remove(old);
+    final q = _waiting[old];
+    if (q != null && q.isNotEmpty) {
+      final (_, a, p) = q.first; // the one that was refused
+      final used = _nominated?.remoteCandidate;
+      if (used == null || used.host != a.address || used.port != p) {
+        _nowhere.add('${a.address}:$p');
+      }
+      q.removeFirst();
+    }
+    bool ours() => _sockets.values.any((s) => identical(s, old));
+    if (at == null || !ours() || _state == IceState.closed || _reopened >= 16) {
+      _waiting.remove(old);
+      return;
+    }
+    _reopened++;
+    final RawDatagramSocket fresh;
+    try {
+      fresh = await RawDatagramSocket.bind(at.$1, at.$2);
+    } catch (e) {
+      if (kWebRtcLog) _log.fine('[ICE] Socket not opened again: $e');
+      _waiting.remove(old);
+      return;
+    }
+    final left = _waiting.remove(old);
+    if (_state == IceState.closed || !ours()) {
+      fresh.close();
+      return;
+    }
+    for (final k in _sockets.keys.toList()) {
+      if (identical(_sockets[k], old)) _sockets[k] = fresh;
+    }
+    _setupSocketListener(fresh);
+    if (left != null && left.isNotEmpty) {
+      left.removeWhere((w) => _nowhere.contains('${w.$2.address}:${w.$3}'));
+      _waiting[fresh] = left;
+      _sendWaiting(fresh);
+    }
+  }
+
   /// The system takes more on [socket].
   void _sendWaiting(RawDatagramSocket socket) {
     final q = _waiting[socket];
@@ -1103,6 +1155,7 @@ class IceConnectionImpl implements IceConnection {
 
   /// Set up socket listener for incoming data
   void _setupSocketListener(RawDatagramSocket socket) {
+    _openedAt[socket] = (socket.address, socket.port);
     socket.listen(
       (event) {
         if (event == RawSocketEvent.write) _sendWaiting(socket);
@@ -1127,6 +1180,7 @@ class IceConnectionImpl implements IceConnection {
         // Socket errors (e.g., EHOSTDOWN, ENETUNREACH) can be delivered
         // asynchronously through the stream's error channel
         if (kWebRtcLog) _log.fine('[ICE] Socket stream error: $error');
+        unawaited(_reopen(socket));
       },
     );
   }
@@ -1426,7 +1480,7 @@ class IceConnectionImpl implements IceConnection {
 
     if (sendSocket != null) {
       final responseBytes = response.toBytes();
-      sendSocket.send(responseBytes, address, port);
+      _trySendDatagram(sendSocket, responseBytes, address, port);
       if (kWebRtcLog) _log.fine(
           '[ICE] Sent 487 Role Conflict response to ${address.address}:$port');
     }
@@ -2433,7 +2487,13 @@ class IceConnectionImpl implements IceConnection {
   /// Returns true if send succeeded, false if it failed (e.g., no route to host).
   bool _trySendDatagram(RawDatagramSocket socket, Uint8List data,
       InternetAddress address, int port) {
-    final localAddr = socket.address;
+    if (_nowhere.contains('${address.address}:$port')) return false;
+    final InternetAddress localAddr;
+    try {
+      localAddr = socket.address;
+    } on SocketException {
+      return false; // closed a moment ago, and opened again in the next
+    }
 
     // Skip IPv6 ULA/link-local addresses - these typically can't route externally
     // and attempting to send often fails. ULA = fd00::/8, fc00::/8; link-local = fe80::/10

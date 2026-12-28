@@ -127,7 +127,8 @@ class _Lanes implements DirectLanes {
         final p = RnsPacket.parse(raw);
         if (p != null && directLaneCarries(p)) events.onPacket(raw, l.label);
       case 'signal':
-        log?.call('direct: signal of $id after ${m[3]} ms');
+        log?.call('direct: signal of $id after ${m[3]} ms, ${m[4]} addresses, '
+            '${m[5]} seen from outside');
         _signals.remove(id)?.complete(m[2] as Uint8List?);
       case 'up':
         if (l == null || l.up) return;
@@ -309,7 +310,8 @@ class _Conn {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       if (_ended) return;
       if (found.isEmpty) return end('no address to give');
-      out.send(['signal', id, _pack(mine.sdp, found), _t.elapsedMilliseconds]);
+      out.send(['signal', id, _pack(mine.sdp, found), _t.elapsedMilliseconds,
+          found.length, found.where((c) => c.outside).length]);
     } catch (e) {
       end('$e');
     }

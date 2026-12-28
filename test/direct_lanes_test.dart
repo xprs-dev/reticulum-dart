@@ -161,6 +161,46 @@ void main() {
     expect(directLaneCarries(passedOn), isFalse);
   });
 
+  test('an address the system refuses to send to does not end the others',
+      () async {
+    // The system says no at once to a broadcast from a socket that may not,
+    // as it does where there is no route or a firewall is in the way.
+    Uint8List with_(Uint8List signal,
+        List<DirectCandidate> Function(List<DirectCandidate>) f) {
+      final s = DirectSignal.decode(signal)!;
+      return DirectSignal(s.ufrag, s.pwd, s.fingerprint, f(s.candidates))
+          .encode();
+    }
+
+    Uint8List refused(Uint8List signal) => with_(signal, (_) => [
+          for (final port in [9, 10])
+            DirectCandidate(Uint8List.fromList([255, 255, 255, 255]), port),
+        ]);
+    // The sockets of IPv6 were refused nothing.
+    Uint8List v4(Uint8List signal) => with_(
+        signal, (cs) => [for (final c in cs) if (c.address.length == 4) c]);
+
+    final heard = Completer<Uint8List>();
+    final id = await RnsIdentity.generate();
+    final raw =
+        (await RnsAnnounceBuilder.build(id, kFilesApp, kFilesAspects)).pack();
+    DirectLanes side(void Function(RnsInterface) up) =>
+        DirectLanes.create(DirectLaneEvents(
+            onUp: (l, _) => up(l),
+            onDown: (_) {},
+            onPacket: (raw, _) {
+              if (!heard.isCompleted) heard.complete(raw);
+            }), log: print)!;
+    final a = side((l) => l.send(raw)), b = side((_) {});
+    addTearDown(a.close);
+    addTearDown(b.close);
+    final answer = v4((await b.answer('x1', refused((await a.offer('x1'))!)))!);
+    // As between two homes: b was refused before anything of a reaches it.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(await a.accept('x1', answer), isTrue);
+    expect(await heard.future.timeout(const Duration(seconds: 5)), raw);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('a download starts through the hub, goes on over the direct lane, and '
       'is whole when the lane closes under it', () async {
     final file = Uint8List(12 << 20);

@@ -22,6 +22,10 @@ Changed here:
 - the same file: a packet the system does not take yet waits
   (`_sendWaiting`) instead of being dropped. On Windows that was every
   second packet sent right after another, the handshake among them.
+- the same file: a send the system refuses (no route to one of the other
+  side's addresses) closes the Dart socket for good; it is opened again at
+  the same port, and that address is left out (`_reopen`). It ended the ways
+  to all the other addresses.
 - `lib/src/transport/dtls_transport.dart`: the handshake is repeated until
   it is answered (`_keep`, `_later`), and a repeated record is taken once.
 - `lib/src/sctp/association.dart`: how much may be on its way follows what
