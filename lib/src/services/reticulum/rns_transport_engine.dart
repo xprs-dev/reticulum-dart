@@ -276,6 +276,9 @@ class RnsTransportClient implements RnsInterfaceRegistry {
   }
 
   @override
+  void greet(String label) => _send(['greet', label]);
+
+  @override
   void removeInterface(RnsInterface iface) {
     _ifaces.remove(iface.label);
     _send(['ifaceRemove', iface.label]);
@@ -603,6 +606,8 @@ Future<void> _engineBody(SendPort toMain) async {
           ifaces[iface.label] = iface;
           transport.addInterface(iface);
           tell(['iface', iface.label, iface.speedRank, iface.hardwareMtu]);
+        case 'greet':
+          transport.greet(msg[1] as String);
         case 'ifaceRemove':
           final iface = ifaces.remove(msg[1] as String);
           if (iface != null) transport.removeInterface(iface);

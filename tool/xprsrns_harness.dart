@@ -23,6 +23,9 @@ class Reg implements RnsInterfaceRegistry {
   }
 
   @override
+  void greet(String label) {}
+
+  @override
   void removeInterface(RnsInterface i) {
     ifaces.remove(i);
     print('HARNESS: client gone (${i.label})');

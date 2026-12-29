@@ -137,6 +137,9 @@ class RnsPathEntry {
 abstract class RnsInterfaceRegistry {
   void addInterface(RnsInterface iface);
   void removeInterface(RnsInterface iface);
+
+  /// A client that has just come in on interface [label] is told who is here.
+  void greet(String label);
 }
 
 class RnsTransport implements RnsInterfaceRegistry {
@@ -424,6 +427,23 @@ class RnsTransport implements RnsInterfaceRegistry {
   void removeInterface(RnsInterface iface) {
     _interfaces.removeWhere((i) => identical(i, iface));
     _quietAskedMs.remove(iface.label);
+  }
+
+  /// How many of our own destinations a client that comes in is told of.
+  static const int greetMost = 16;
+
+  /// Our own announces to the client on [label], and to it alone. A hub says
+  /// where it is once an hour and its clients take one for a hub when it speaks:
+  /// a program whose only hub is a small one of its owner's heard nothing for
+  /// minutes, and gave it up. On a large one the first question to the station
+  /// behind it waited 11 s for the way there (2026-12-29).
+  @override
+  void greet(String label) {
+    final out = _ifaceByLabel(label);
+    if (out == null || out.uplink || out.quiet) return;
+    for (final raw in _ownAnnounce.values.take(greetMost).toList()) {
+      out.send(raw);
+    }
   }
 
   /// Originate a locally-produced packet on every interface (e.g. our own

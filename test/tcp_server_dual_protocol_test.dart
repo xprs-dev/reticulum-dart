@@ -16,6 +16,8 @@ class _Registry implements RnsInterfaceRegistry {
   void addInterface(RnsInterface iface) => added.add(iface);
   @override
   void removeInterface(RnsInterface iface) => added.remove(iface);
+  @override
+  void greet(String label) {}
 }
 
 void main() {

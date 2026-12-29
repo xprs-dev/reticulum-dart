@@ -161,7 +161,9 @@ class RnsTcpServerInterface {
       final c = _RnsTcpServerConn(label, socket, speedRank: connSpeedRank);
       conn = c;
       _conns.add(c);
-      transport.addInterface(c);
+      transport
+        ..addInterface(c)
+        ..greet(label);
       log?.call('client connected $label (${_conns.length} total)');
       try {
         onConnect?.call();
