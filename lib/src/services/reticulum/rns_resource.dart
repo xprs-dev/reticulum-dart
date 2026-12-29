@@ -136,24 +136,33 @@ class RnsResourceSender {
       ..setRange(0, _randomHashSize, _randomBytes(_randomHashSize))
       ..setRange(_randomHashSize, _randomHashSize + body.length, body);
     _encrypted = link.tokenEncrypt(stream);
-    _mapRandom = _randomBytes(_randomHashSize);
-    // Resource hash and proof are over the PLAINTEXT segment data (RNS computes
-    // them pre-encryption); only the parts/map_hashes use the encrypted blob.
-    _resourceHash = RnsCrypto.fullHash([...segData, ..._mapRandom]);
-    _expectedProof = RnsCrypto.fullHash([...segData, ..._resourceHash]);
-
     final sdu = link.resourceSdu;
     final n = _encrypted.isEmpty ? 0 : (_encrypted.length + sdu - 1) ~/ sdu;
     _parts.clear();
-    _mapHashes.clear();
     for (var i = 0; i < n; i++) {
       final s = i * sdu;
-      final e = math.min(s + sdu, _encrypted.length);
-      final chunk = Uint8List.fromList(Uint8List.sublistView(_encrypted, s, e));
-      _parts.add(chunk);
-      _mapHashes.add(Uint8List.fromList(Uint8List.sublistView(
-          RnsCrypto.fullHash([...chunk, ..._mapRandom]), 0, _mapHashLen)));
+      _parts.add(Uint8List.fromList(Uint8List.sublistView(
+          _encrypted, s, math.min(s + sdu, _encrypted.length))));
     }
+    // A part is asked for by four bytes of its hash. Two alike in one
+    // segment (one in 1,700 at the smallest MTU) and the receiver never gets
+    // one of them: another random is drawn, as Reticulum does.
+    final seen = <int>{};
+    do {
+      _mapRandom = _randomBytes(_randomHashSize);
+      _mapHashes.clear();
+      seen.clear();
+      for (final part in _parts) {
+        final h = Uint8List.fromList(Uint8List.sublistView(
+            RnsCrypto.fullHashOf([part, _mapRandom]), 0, _mapHashLen));
+        _mapHashes.add(h);
+        if (!seen.add(ByteData.sublistView(h).getUint32(0))) break;
+      }
+    } while (seen.length < n);
+    // Resource hash and proof are over the PLAINTEXT segment data (RNS computes
+    // them pre-encryption); only the parts/map_hashes use the encrypted blob.
+    _resourceHash = RnsCrypto.fullHashOf([segData, _mapRandom]);
+    _expectedProof = RnsCrypto.fullHashOf([segData, _resourceHash]);
   }
 
   /// The RESOURCE_ADV packet for the CURRENT segment (link-encrypted). Carries the

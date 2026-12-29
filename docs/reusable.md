@@ -34,6 +34,13 @@ Pieces worth reusing before writing new code. Keep this list current.
   (a `StallWatch` fed by each packet), so a lost request or answer ends in
   seconds while a large Resource keeps going up to `timeout`; the browser's
   `api` uses 20 s under a 5 min ceiling.
+- **`RnsChannel`** (`rns_channel.dart`): bytes both ways over a link, whole
+  and in order, for as long as it is open (RNS Channel and Buffer, checked
+  against Python). For a conversation or a stream of unknown length; a thing
+  of known size is a Resource. The client: `open()`, set
+  `client.channel!.onData`, then a `request` that starts the service; the
+  handler takes `server.channelOf(link)` before it answers. `settled(within)`
+  before closing the link, or the last words are lost.
 - **`RnsFrameInterface`** (`rns_frame_interface.dart`): one packet per frame
   over anything message-shaped (a WebSocket), no dart:io; `quiet: true` keeps
   the announce flood and everything sent "on all" off it.
@@ -120,3 +127,11 @@ both maps — fits any request a node relays for others.
 - **`DhtNode.takesPart` / `asksAround`, `FileTransferNode.expectCallers`**: a
   node that rests from the file directory, and the door it still opens for
   somebody it told to come.
+
+## Direct lanes (2026-12-27)
+
+`lib/src/services/reticulum/direct_lanes.dart`: two devices that meet through
+a hub get a private pipe (WebRTC data channel, our copy of `webrtc_dart` in
+`third_party/`, see its CHANGES.md). It is an `RnsInterface` of speed 4; the
+host adds it to its transport on `onUp` and removes it on `onDown`.
+`test/direct_lanes_test.dart` shows the whole wiring in one page.

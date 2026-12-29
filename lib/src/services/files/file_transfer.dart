@@ -32,6 +32,7 @@
  * The compact auth proves a NOSTR identity authorizes hosting THIS sha: sig is a
  * BIP-340 Schnorr signature by [pub] over sha256("blossom-deposit:"+shaHex).
  */
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -41,6 +42,7 @@ import '../reticulum/rns_link.dart';
 import '../reticulum/rns_packet.dart';
 import '../reticulum/rns_resource.dart';
 import '../reticulum/rns_resource_receiver.dart';
+import 'file_plane.dart' show LaterFileSource;
 import 'partial_store.dart';
 import 'serve_quota.dart';
 
@@ -76,6 +78,15 @@ const int kOpPutStored = 0x85;
 const int kOpGetRange = 0x06;
 const int kOpGetHave = 0x07;
 const int kOpHave = 0x87;
+
+// ── A direct lane beside the hub (reticulum/direct_lanes.dart) ──────────────
+//
+//   0x08 DIRECT + signal     "let us talk without the hub"
+//   0x88 DIRECT + signal     the other half; empty: no
+//
+// A node that does not know it answers nothing, and the link goes on as it is.
+const int kOpDirect = 0x08;
+const int kOpDirectAnswer = 0x88;
 
 /// Which pieces of a file a peer holds. `count` pieces of `pieceSize` bytes
 /// (the last one is short), `size` bytes in total.
@@ -113,15 +124,24 @@ class PieceMask {
     );
   }
 
+  // [bits] may be shorter than [count]: a partial holder of a very large file
+  // says only as much as one packet takes, and claims nothing past it.
   bool has(int i) =>
-      i >= 0 && i < count && (bits[i >> 3] & (1 << (i & 7))) != 0;
+      i >= 0 &&
+      i < count &&
+      (i >> 3) < bits.length &&
+      (bits[i >> 3] & (1 << (i & 7))) != 0;
 
   void set(int i) {
     if (i < 0 || i >= count) return;
     bits[i >> 3] |= 1 << (i & 7);
+    _held = null;
   }
 
-  int get held {
+  int? _held;
+  int get held => _held ??= _count();
+
+  int _count() {
     var n = 0;
     for (var i = 0; i < count; i++) {
       if (has(i)) n++;
@@ -226,7 +246,7 @@ class FileServeSession {
   /// interface (LAN, Bluetooth, LoRa, a hub) because for an Archiver the link IS
   /// the policy — a peer that reached us over a direct link has no route to
   /// anywhere else, and its data dies if we refuse it.
-  final DepositVerdict Function(Uint8List sha, int size, String ext,
+  final FutureOr<DepositVerdict> Function(Uint8List sha, int size, String ext,
       String pubHex, String sigHex, String linkIdHex)? onDepositOffer;
   final void Function(
       Uint8List sha, Uint8List bytes, String originPubHex, int tier, String ext)?
@@ -246,8 +266,13 @@ class FileServeSession {
   /// source is asked through its synchronous [FileSource.read] only.
   final void Function(List<RnsPacket> out)? sendLater;
 
+  /// Who fetches from us offers a direct lane: the signal to answer with, or
+  /// null for no.
+  final Future<Uint8List?> Function(Uint8List signal)? onDirect;
+
   FileServeSession(this.link, this.source,
       {this.quota,
+      this.onDirect,
       this.requesterId = '',
       this.onServed,
       this.onDepositOffer,
@@ -372,6 +397,8 @@ class FileServeSession {
     final op = cmd[0];
     if (op == kOpGetFile && cmd.length >= 1 + 32) {
       final fileHash = Uint8List.sublistView(cmd, 1, 33);
+      final later = _whole(fileHash, 0);
+      if (later != null) return later;
       final bytes = source.read(fileHash);
       if (bytes == null) return [_notFound(fileHash)];
       if (!_allow(fileHash, bytes.length)) return [_notFound(fileHash)];
@@ -382,6 +409,8 @@ class FileServeSession {
       // Resume: serve the Resource starting at segment N (the fetcher holds 0..N-1).
       final fileHash = Uint8List.sublistView(cmd, 1, 33);
       final startSeg = (cmd[33] << 8) | cmd[34];
+      final later = _whole(fileHash, startSeg);
+      if (later != null) return later;
       final bytes = source.read(fileHash);
       if (bytes == null) return [_notFound(fileHash)];
       if (!_allow(fileHash, bytes.length)) return [_notFound(fileHash)];
@@ -419,6 +448,17 @@ class FileServeSession {
       }
       return _rangeAnswer(fileHash, _readRange(fileHash, offset, length));
     }
+    if (op == kOpDirect) {
+      final f = onDirect;
+      if (f == null || sendLater == null) return const [];
+      return _answerLater(
+          f(Uint8List.fromList(cmd.sublist(1))),
+          (Uint8List? s) => [
+                link.encrypt(
+                    Uint8List.fromList([kOpDirectAnswer, ...?s]),
+                    context: RnsContext.none)
+              ]);
+    }
     if (op == kOpPutOffer && cmd.length >= 1 + 32 + 8 + 1) {
       // [0x03][sha32][size8][extLen1][ext][pub32][sig64]
       final sha = Uint8List.sublistView(cmd, 1, 33);
@@ -434,18 +474,37 @@ class FileServeSession {
       // The LINK is part of the policy, not a detail: a peer that reached us
       // over Bluetooth or LoRa has no route to anywhere else, and its data dies
       // if we refuse it. The host maps the link to the interface it arrived on.
-      final accept = onDepositOffer?.call(
+      final asked = onDepositOffer?.call(
           sha, size, ext, _hex(pub), _hex(sig), linkId == null ? '' : _hex(linkId));
-      if (accept == null || !accept.ok) {
-        return [_putReject(accept?.reason ?? 'deposits not accepted')];
+      List<RnsPacket> decided(DepositVerdict? accept) {
+        if (accept == null || !accept.ok) {
+          return [_putReject(accept?.reason ?? 'deposits not accepted')];
+        }
+        _depSha = sha;
+        _depTier = accept.tier;
+        _depOrigin = accept.originPubHex;
+        _depExt = accept.ext.isNotEmpty ? accept.ext : ext;
+        return [_putAccept(sha)];
       }
-      _depSha = sha;
-      _depTier = accept.tier;
-      _depOrigin = accept.originPubHex;
-      _depExt = accept.ext.isNotEmpty ? accept.ext : ext;
-      return [_putAccept(sha)];
+
+      return asked is Future<DepositVerdict>
+          ? _answerLater(asked, decided)
+          : decided(asked);
     }
     return const [];
+  }
+
+  /// A whole file from a source that is asked across an isolate; null when
+  /// this one is not.
+  List<RnsPacket>? _whole(Uint8List fileHash, int fromSegment) {
+    final s = source;
+    if (s is! LaterFileSource || sendLater == null) return null;
+    final h = Uint8List.fromList(fileHash);
+    return _answerLater(
+        s.readLater(h, fromSegment),
+        (Uint8List? b) => b == null
+            ? [_notFound(h)]
+            : _serveResource(b, h, startSegment: fromSegment));
   }
 
   RnsPacket _putAccept(Uint8List sha) {
@@ -507,11 +566,20 @@ class FileServeSession {
     head.setUint32(0, m.pieceSize, Endian.big);
     head.setUint32(4, m.count, Endian.big);
     head.setUint64(8, m.size, Endian.big);
+    // One packet: a file of thousands of pieces has a map that does not fit
+    // a link of small packets. Who has it all sends no map, which says so;
+    // who has some sends as much of the map as fits.
+    final room = link.mdu - 49;
+    final fits = m.bits.length <= room;
     final b = BytesBuilder()
       ..addByte(kOpHave)
       ..add(fileHash)
-      ..add(head.buffer.asUint8List())
-      ..add(m.bits);
+      ..add(head.buffer.asUint8List());
+    if (fits) {
+      b.add(m.bits);
+    } else if (!m.isComplete) {
+      b.add(Uint8List.sublistView(m.bits, 0, room));
+    }
     return link.encrypt(b.toBytes(), context: RnsContext.none);
   }
 
@@ -702,6 +770,16 @@ class PieceFetchSession {
 
   PieceFetchSession(this.link, this.fileHash);
 
+  /// Completes with the answer to [askDirect] (empty: no).
+  Completer<Uint8List>? direct;
+
+  /// Offers the holder a direct lane ([kOpDirect]).
+  RnsPacket askDirect(Uint8List signal) {
+    direct = Completer<Uint8List>();
+    return link.encrypt(Uint8List.fromList([kOpDirect, ...signal]),
+        context: RnsContext.none);
+  }
+
   int get receivedBytes => _rx?.receivedBytes ?? 0;
 
   /// Ask what this peer holds.
@@ -737,6 +815,13 @@ class PieceFetchSession {
     if (p.context == RnsContext.none) {
       final cmd = link.decrypt(p);
       if (cmd.isEmpty) return const [];
+      if (cmd[0] == kOpDirectAnswer) {
+        final d = direct;
+        if (d != null && !d.isCompleted) {
+          d.complete(Uint8List.fromList(cmd.sublist(1)));
+        }
+        return const [];
+      }
       if (cmd[0] == kOpNotFound) {
         error = 'peer does not have it';
         state = PieceReqState.failed;
@@ -747,14 +832,20 @@ class PieceFetchSession {
             ByteData.sublistView(cmd, 33, 37).getUint32(0, Endian.big);
         final count = ByteData.sublistView(cmd, 37, 41).getUint32(0, Endian.big);
         final size = ByteData.sublistView(cmd, 41, 49).getUint64(0, Endian.big);
-        final bits = Uint8List.fromList(cmd.sublist(49));
-        if ((count + 7) >> 3 > bits.length) {
-          error = 'short bitfield';
+        // The count follows from the sizes; a peer saying otherwise would
+        // have this side make a map of any size.
+        if (pieceSize <= 0 || count != pieceCountFor(size, pieceSize)) {
+          error = 'bad piece map';
           state = PieceReqState.failed;
           return const [];
         }
-        mask = PieceMask(
-            pieceSize: pieceSize, count: count, size: size, bits: bits);
+        mask = cmd.length == 49 && count > 0
+            ? PieceMask.full(size, pieceSize)
+            : PieceMask(
+                pieceSize: pieceSize,
+                count: count,
+                size: size,
+                bits: Uint8List.fromList(cmd.sublist(49)));
         state = PieceReqState.done;
       }
       return const [];

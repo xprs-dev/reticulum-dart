@@ -77,8 +77,32 @@ class RnsTransportClient implements RnsInterfaceRegistry {
     return c;
   }
 
+  /// Another isolate's handle to the engine behind [engine] (the port the
+  /// first client gives, [enginePort]): it sends, asks for paths, registers
+  /// interfaces of its own and mirrors the path table. Announces stay with
+  /// the first client.
+  static RnsTransportClient attach(SendPort engine,
+      {void Function(String msg)? log}) {
+    final c = RnsTransportClient._(log).._attached = true;
+    final port = c._port = ReceivePort();
+    final ready = Completer<void>()..complete();
+    port.listen((m) => c._onEngineMessage(m, ready));
+    c._cmd = engine;
+    engine.send(['client', port.sendPort]);
+    return c;
+  }
+
+  bool _attached = false;
+  ReceivePort? _port;
+
+  /// Where the engine is reached, for [attach] in another isolate.
+  SendPort? get enginePort => _cmd;
+
+  /// Interfaces of every client, by label: rank and hardware MTU.
+  final Map<String, (int, int)> _known = {};
+
   Future<void> _start() async {
-    final fromEngine = ReceivePort();
+    final fromEngine = _port = ReceivePort();
     final ready = Completer<void>();
     fromEngine.listen((msg) => _onEngineMessage(msg, ready));
     _iso = await Isolate.spawn(
@@ -90,6 +114,8 @@ class RnsTransportClient implements RnsInterfaceRegistry {
   }
 
   void close() {
+    if (_attached) _send(['clientGone', _port!.sendPort]);
+    _port?.close();
     _iso?.kill(priority: Isolate.immediate);
     _iso = null;
     _cmd = null;
@@ -151,6 +177,12 @@ class RnsTransportClient implements RnsInterfaceRegistry {
           _pathMirror.remove(_pathMirror.keys.first);
         }
         _wakePathWaiters(key, _pathMirror[key]!);
+      case 'pathGone':
+        _dropPath(_hex(msg[1] as Uint8List));
+      case 'iface':
+        _known[msg[1] as String] = (msg[2] as int, msg[3] as int);
+      case 'ifaceGone':
+        _known.remove(msg[1] as String);
       case 'pathreq':
         try {
           onPathRequest?.call(msg[1] as Uint8List);
@@ -239,6 +271,7 @@ class RnsTransportClient implements RnsInterfaceRegistry {
       iface.announceOnly,
       iface.uplink,
       iface.quiet,
+      _port?.sendPort, // whose it is: what goes out on it goes there
     ]);
   }
 
@@ -280,15 +313,17 @@ class RnsTransportClient implements RnsInterfaceRegistry {
   /// the mirror drops it here so the owner's next synchronous read does not
   /// hand the same dead route straight back out.
   void pathFailed(Uint8List destHash, {String reason = ''}) {
-    final key = _hex(destHash);
-    final gone = _pathMirror.remove(key);
-    if (gone != null) {
-      // Siblings of the same peer ride the same dead interface.
-      final idHex = _hex(gone.identity.hash);
-      _pathMirror.removeWhere(
-          (_, e) => _hex(e.identity.hash) == idHex && e.via == gone.via);
-    }
+    _dropPath(_hex(destHash));
     _send(['pathFailed', destHash, reason]);
+  }
+
+  void _dropPath(String key) {
+    final gone = _pathMirror.remove(key);
+    if (gone == null) return;
+    // Siblings of the same peer ride the same dead interface.
+    final idHex = _hex(gone.identity.hash);
+    _pathMirror.removeWhere(
+        (_, e) => _hex(e.identity.hash) == idHex && e.via == gone.via);
   }
 
   void sendDataTo(Uint8List destHash, Uint8List data,
@@ -362,12 +397,14 @@ class RnsTransportClient implements RnsInterfaceRegistry {
   int nextHopInterfaceHwMtu(Uint8List destHash) {
     final path = pathFor(destHash);
     if (path == null) return kRnsMtu;
-    return _ifaces[path.via]?.hardwareMtu ?? kRnsMtu;
+    return hwMtuForVia(path.via);
   }
 
-  int hwMtuForVia(String via) => _ifaces[via]?.hardwareMtu ?? kRnsMtu;
+  int hwMtuForVia(String via) =>
+      _ifaces[via]?.hardwareMtu ?? _known[via]?.$2 ?? kRnsMtu;
 
-  int speedRankOf(String label) => _ifaces[label]?.speedRank ?? 2;
+  int speedRankOf(String label) =>
+      _ifaces[label]?.speedRank ?? _known[label]?.$1 ?? 2;
 
   /// Diagnostic mirror of [RnsTransport.pathInfo].
   Map<String, dynamic>? pathInfo(Uint8List destHash) {
@@ -453,8 +490,16 @@ Future<void> _engineBody(SendPort toMain) async {
       (wanted) => toMain.send(['pathreq', Uint8List.fromList(wanted)]);
   final ifaces = <String, _ExtIface>{};
 
-  void pushPath(RnsPathEntry e) {
-    toMain.send([
+  // Who mirrors the paths: the first client and those that attached.
+  final clients = <SendPort>[toMain];
+  void tell(List<Object?> m, {SendPort? not}) {
+    for (final c in clients) {
+      if (c != not) c.send(m);
+    }
+  }
+
+  void pushPath(RnsPathEntry e, {SendPort? only}) {
+    final m = [
       'path',
       e.destHash,
       e.publicKey,
@@ -463,7 +508,8 @@ Future<void> _engineBody(SendPort toMain) async {
       e.via,
       e.nextHop,
       e.updatedMs,
-    ]);
+    ];
+    only == null ? tell(m) : only.send(m);
   }
 
   // The main isolate's mirror of paths and stats. Both used to go on a 10 s
@@ -550,13 +596,28 @@ Future<void> _engineBody(SendPort toMain) async {
             announceOnly: msg[5] as bool,
             uplink: msg.length > 6 && msg[6] as bool,
             quiet: msg.length > 7 && msg[7] as bool,
-            toMain: toMain,
+            toMain: msg.length > 8 && msg[8] is SendPort
+                ? msg[8] as SendPort
+                : toMain,
           );
           ifaces[iface.label] = iface;
           transport.addInterface(iface);
+          tell(['iface', iface.label, iface.speedRank, iface.hardwareMtu]);
         case 'ifaceRemove':
           final iface = ifaces.remove(msg[1] as String);
           if (iface != null) transport.removeInterface(iface);
+          tell(['ifaceGone', msg[1]]);
+        case 'client':
+          final c = msg[1] as SendPort;
+          for (final i in ifaces.values) {
+            c.send(['iface', i.label, i.speedRank, i.hardwareMtu]);
+          }
+          for (final e in transport.paths.toList()) {
+            pushPath(e, only: c);
+          }
+          clients.add(c);
+        case 'clientGone':
+          clients.remove(msg[1] as SendPort);
         case 'ingest':
           final raw = msg[1] as Uint8List;
           final via = msg[2] as String;
@@ -601,6 +662,7 @@ Future<void> _engineBody(SendPort toMain) async {
         case 'pathFailed':
           transport.pathFailed(msg[1] as Uint8List,
               reason: msg[2] as String);
+          tell(['pathGone', msg[1]]);
         case 'sendDataTo':
           transport.sendDataTo(msg[1] as Uint8List, msg[2] as Uint8List,
               context: msg[3] as int);

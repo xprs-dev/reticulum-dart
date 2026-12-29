@@ -5,6 +5,7 @@ analyzer:
   exclude:
     - build/**
     - packages/**
+    - third_party/**
 linter:
   rules:
     avoid_print: false

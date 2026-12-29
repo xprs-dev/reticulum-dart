@@ -77,6 +77,8 @@ class RnsContext {
   static const int request = 0x09;
   static const int response = 0x0A;
   static const int pathResponse = 0x0B;
+  // A link's channel (RNS Channel): messages in order, proved and repeated.
+  static const int channel = 0x0E;
   static const int keepalive = 0xFA;
   // The initiator says who it is on an open link (RNS Link.identify): its
   // public key and a signature over link id + that key, encrypted.

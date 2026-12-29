@@ -316,7 +316,7 @@ class RnsTransport implements RnsInterfaceRegistry {
   // link bridges (created when we forward a LINKREQUEST). Lets us route every
   // subsequent link-addressed packet (proof, link data, resource) both ways.
   final Map<String, _LinkRoute> _linkTable = {};
-  static const int _maxLinkRoutes = 4096;
+  static int maxLinkRoutes = 4096;
   static const int _linkRouteTtlMs = 3600 * 1000; // 1h idle
 
   // ── Passive (leaf) mode under CPU pressure ───────────────────────────────
@@ -543,9 +543,14 @@ class RnsTransport implements RnsInterfaceRegistry {
   // established on, so its DATA/parts must go out ONLY there — broadcasting link
   // traffic on every interface multiplies our uplink load (e.g. 5 hubs => 5x),
   // which on a phone saturates the uplink and stalls a large Resource transfer.
+  //
+  // In the order of last use, either way; the one silent longest goes when it
+  // is full. It took the first noted, and on a busy hub (8 link requests a
+  // second) that was a link still in use: a login that waited 6 s for its
+  // answer never got it, because a quiet client is sent nothing "on all"
+  // (hub1, 2026-12-27).
   final Map<String, String> _linkIface = {};
-  final List<String> _linkIfaceOrder = [];
-  static const int _maxLinkIface = 512;
+  static int maxLinkIface = 4096;
 
   /// Record that link [linkId] is reachable on interface [via] (called for every
   /// inbound link-addressed packet).
@@ -556,21 +561,17 @@ class RnsTransport implements RnsInterfaceRegistry {
 
   void noteLinkIface(Uint8List linkId, String via) {
     final k = _hex(linkId);
-    final cur = _linkIface[k];
-    if (cur == via) return;
+    final cur = _linkIface.remove(k);
     // A link's setup packets (LRPROOF/LRRTT) can arrive on MORE than one
     // interface — the request went out on all of them, so the peer may answer on
     // each. Keep the FASTEST interface, not merely the last one seen: otherwise a
     // slow/flaky hub copy arriving after the good LAN copy would flip subsequent
     // link DATA (GET_FILE, resource) onto the hub and the transfer would stall.
-    if (cur != null && _speedRank(cur) > _speedRank(via)) return;
-    if (cur == null) {
-      _linkIfaceOrder.add(k);
-      if (_linkIfaceOrder.length > _maxLinkIface) {
-        _linkIface.remove(_linkIfaceOrder.removeAt(0));
-      }
+    final keep = cur != null && cur != via && _speedRank(cur) > _speedRank(via);
+    if (cur == null && _linkIface.length >= maxLinkIface) {
+      _linkIface.remove(_linkIface.keys.first);
     }
-    _linkIface[k] = via;
+    _linkIface[k] = keep ? cur : via;
   }
 
   /// Send a locally-produced packet, routing LINK-addressed traffic on the single
@@ -582,8 +583,10 @@ class RnsTransport implements RnsInterfaceRegistry {
     if (p != null) {
       // Established link traffic: stick to the interface that link flows on.
       if (p.destType == RnsDestType.link) {
-        final label = _linkIface[_hex(p.destHash)];
+        final k = _hex(p.destHash);
+        final label = _linkIface.remove(k);
         if (label != null) {
+          _linkIface[k] = label; // used just now
           final iface = _ifaceByLabel(label);
           if (iface != null) {
             iface.send(raw);
@@ -840,17 +843,26 @@ class RnsTransport implements RnsInterfaceRegistry {
     // overlay refused nearly every other ask: a station's beacon named where
     // to write to it every minute and its path was asked for once in eight
     // (measured 2026-10-16). A forced ask (somebody is waiting) goes first.
+    // Somebody waits for it now: to the front, also when it is in the line
+    // already for nobody in particular. A phone's line is never empty: the
+    // address of a film's only source, asked for at its end, left 26 s later,
+    // when the player had stopped waiting for it (TANK2, 2026-12-28).
+    if (force) _askQueue.removeWhere((d) => _eq(d, destHash));
     if (!_askQueue.any((d) => _eq(d, destHash))) {
       if (_askQueue.length >= _askesPerMinute) {
         if (!force) {
           _askSuppressed++;
           return;
         }
-        _askQueue.removeLast();
+        _askNow.remove(_hex(_askQueue.removeLast()));
         _askSuppressed++;
       }
       if (force) {
         _askQueue.insert(0, destHash);
+        _askNow.add(key);
+        // Sooner than the timer set for the others of a full minute.
+        _askTimer?.cancel();
+        _askTimer = null;
       } else {
         _askQueue.add(destHash);
       }
@@ -861,6 +873,10 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// The gap between two path requests leaving this node.
   Duration pathRequestPace = const Duration(milliseconds: 600);
   final List<Uint8List> _askQueue = [];
+
+  /// The waiting ones somebody waits for: held to the pace, not to the cap of
+  /// a minute, which the asks nobody waits for use up.
+  final Set<String> _askNow = {};
   int _askLastMs = 0;
   Timer? _askTimer;
 
@@ -869,7 +885,8 @@ class RnsTransport implements RnsInterfaceRegistry {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _askAt.removeWhere((t) => nowMs - t > 60000);
     var wait = _askLastMs + pathRequestPace.inMilliseconds - nowMs;
-    if (_askAt.length >= _askesPerMinute) {
+    final head = _hex(_askQueue.first);
+    if (_askAt.length >= _askesPerMinute && !_askNow.contains(head)) {
       final free = _askAt.first + 60000 - nowMs + 1;
       if (free > wait) wait = free;
     }
@@ -882,6 +899,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
     _askLastMs = nowMs;
     _askAt.add(nowMs);
+    _askNow.remove(head);
     _sendPathRequest(_askQueue.removeAt(0));
     _askPump();
   }
@@ -1131,11 +1149,12 @@ class RnsTransport implements RnsInterfaceRegistry {
     final idHex = _hex(existing.identity.hash);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 
-    // The peer IS still on the pinned interface — this copy proves it. Refresh
-    // the pin's liveness even when nothing needs repointing, so hub-first races
-    // stop accumulating misses toward a false demotion.
+    // The peer IS still on the pinned interface — a copy straight from it
+    // proves it. Refresh the pin's liveness even when nothing needs repointing,
+    // so hub-first races stop accumulating misses toward a false demotion.
+    final direct = p.hops == 0; // straight from the peer
     final pin = _identityFastVia[idHex];
-    if (pin != null && pin.label == via) {
+    if (pin != null && pin.label == via && direct) {
       pin.heardMs = nowMs;
       pin.misses = 0;
     }
@@ -1149,7 +1168,6 @@ class RnsTransport implements RnsInterfaceRegistry {
     // over Bluetooth right next to us, was addressed through an internet hub —
     // because tcp outranks ble — and every message to it timed out while the
     // device sat there announcing itself a metre away.
-    final direct = p.hops == 0;             // straight from the peer
     final existingDirect = existing.hops <= 1;
     // Never trade a neighbour we hear ourselves for a relayed copy of it, however
     // fast the relay's medium: the relay may have no way to reach that peer at
@@ -1191,9 +1209,13 @@ class RnsTransport implements RnsInterfaceRegistry {
     // And the identity-level work a fresh announce would have done: pin the
     // fast interface and pull every sibling destination of this peer onto it,
     // so the NEXT link request (which follows its own dest's path) goes local.
-    if (pin == null ||
-        _speedRank(via) > _speedRank(pin.label) ||
-        (direct && !existingDirect)) {
+    // Only for a peer heard directly, as there: a server that passes a hub's
+    // client on over the LAN made that client a neighbour here, and a film's
+    // only source was spoken to on a wire it is not on (TANK2, 2026-12-28).
+    if (direct &&
+        (pin == null ||
+            _speedRank(via) > _speedRank(pin.label) ||
+            !existingDirect)) {
       _identityFastVia[idHex] = _FastVia(via, nowMs);
       for (final e in _paths.values) {
         if (_hex(e.identity.hash) == idHex &&
@@ -1634,7 +1656,7 @@ class RnsTransport implements RnsInterfaceRegistry {
   ///   - HEADER_2 addressed to us (transport_id==ours) -> forward toward the
   ///     destination's path next hop, and (for a LINKREQUEST) remember the link
   ///     so its reverse + data packets route back.
-  /// Per-destination gate on the answers above: a request storm must not turn
+  /// Gate on the answers above, per destination and asker: a storm must not turn
   /// into an answer storm on a slow bearer. Bounded so it cannot grow.
   final Map<String, int> _pathAnswerAt = {};
   static const int _pathAnswerGapMs = 5000;
@@ -1665,7 +1687,10 @@ class RnsTransport implements RnsInterfaceRegistry {
     final out = _ifaceByLabel(via);
     if (out == null) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final key = _hex(wanted);
+    // Per asker: one gate for all left the second client that asked for the
+    // same station within five seconds without an answer, so without a link
+    // (found 2026-12-27 with two logins in a row).
+    final key = '${_hex(wanted)}|$via';
     final last = _pathAnswerAt[key];
     if (last != null && nowMs - last < _pathAnswerGapMs) return;
     if (_pathAnswerAt.length >= _maxPathAnswerGates) {
@@ -1817,7 +1842,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final w in waiters.entries) {
       if (nowMs - w.value > _discoverWaitMs) continue;
-      _pathAnswerAt.remove(key); // each asker gets its answer
+      _pathAnswerAt.remove('$key|${w.key}'); // each asker gets its answer
       _answerPathRequestForOthers(e.destHash, w.key);
     }
   }
@@ -1913,13 +1938,34 @@ class RnsTransport implements RnsInterfaceRegistry {
     return null;
   }
 
+  /// Room for one more link: those silent for [_linkRouteTtlMs] go, and when
+  /// the table is still full, the eighth of it that has been silent longest.
+  /// Never by age: the oldest link of a busy hub is a transfer still running,
+  /// and dropping it stopped every large download after half a minute
+  /// (hub1, 2026-12-27).
   void _pruneLinkRoutes() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    _linkTable.removeWhere((_, r) => now - r.lastMs > _linkRouteTtlMs);
-    while (_linkTable.length >= _maxLinkRoutes) {
-      _linkTable.remove(_linkTable.keys.first);
+    if (_linkTable.length < maxLinkRoutes && now - _linkPrunedMs < 60000) {
+      return;
     }
+    _linkPrunedMs = now;
+    _linkTable.removeWhere((_, r) => now - r.lastMs > _linkRouteTtlMs);
+    if (_linkTable.length < maxLinkRoutes) return;
+    final byIdle = _linkTable.entries.toList()
+      ..sort((a, b) => a.value.lastMs.compareTo(b.value.lastMs));
+    final drop = max(_linkTable.length - maxLinkRoutes + 1, maxLinkRoutes >> 3);
+    for (final e in byIdle.take(drop)) {
+      _linkTable.remove(e.key);
+    }
+    linkRoutesDropped += drop;
   }
+
+  int _linkPrunedMs = 0;
+
+  /// Links bridged now, and how many were dropped for room: a hub that keeps
+  /// dropping is too small for its traffic.
+  int get linkRoutes => _linkTable.length;
+  int linkRoutesDropped = 0;
 
   static bool _eq(Uint8List a, Uint8List b) {
     if (a.length != b.length) return false;

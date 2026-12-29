@@ -19,6 +19,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../reticulum/rns_crypto.dart';
+import '../reticulum/direct_lanes.dart';
 import '../reticulum/rns_identity.dart';
 import '../reticulum/rns_link.dart';
 import '../reticulum/rns_packet.dart';
@@ -27,8 +28,10 @@ import 'dht/dht_message.dart';
 import 'dht/holder_hint.dart';
 import 'dht/dht_node.dart';
 import 'dht/provider_record.dart';
+import 'file_plane.dart';
 import 'file_transfer.dart';
 import 'partial_store.dart';
+import 'piece_swarm.dart';
 import '../../util/npd.dart';
 import '../../util/stall_watch.dart';
 import 'serve_quota.dart';
@@ -72,8 +75,65 @@ class _PieceEntry {
   Completer<void>? pending; // completes when the current request settles
   StallWatch? stall; // re-requests missing parts while a request is silent
   bool dead = false;
-  int served = 0; // pieces this peer actually delivered (for a fair ranking)
+
+  /// A direct lane to this holder is up and this link is not on it: it is
+  /// closed after the request it is serving, and opened again over the lane.
+  bool moved = false;
+
+  /// The direct lane it runs over.
+  String? lane;
+
+  /// The holder was offered a direct lane over this link and has not answered
+  /// yet: whoever is done with the link leaves it open until then.
+  bool offering = false, closeAfter = false;
+  bool offeredTwice = false;
   _PieceEntry(this.link, this.session);
+}
+
+/// A [_PieceEntry] as the piece swarm sees it.
+class _LinkPeer implements SwarmPeer {
+  _LinkPeer(this.node, this.entry, this.pieceSize);
+  final FileTransferNode node;
+  final _PieceEntry entry;
+  final int pieceSize;
+
+  @override
+  PieceMask? get mask => entry.session.mask;
+  @override
+  bool get dead => entry.dead;
+  @override
+  bool get direct => entry.lane != null;
+  @override
+  Future<Uint8List?> range(int offset, int length) async {
+    final b = await node._requestRange(entry, offset, length);
+    if (entry.moved) node._closePiecePeer(entry);
+    return b;
+  }
+  @override
+  Future<void> refresh() => node._refreshPiecePeer(entry, pieceSize);
+  @override
+  void close() => entry.offering
+      ? entry.closeAfter = true
+      : node._closePiecePeer(entry);
+}
+
+/// The direct lanes, and what the file node asks its host about them.
+class FileDirect {
+  const FileDirect(
+      {required this.lanes,
+      required this.worth,
+      required this.laneOf,
+      required this.arrived});
+  final DirectLanes lanes;
+
+  /// The path to this destination goes through a hub.
+  final bool Function(Uint8List destHash) worth;
+
+  /// The lane the path to it runs over, if it does.
+  final String? Function(Uint8List destHash) laneOf;
+
+  /// Completes when the path to it runs over the lane [label].
+  final Future<bool> Function(Uint8List destHash, String label) arrived;
 }
 
 class _DhtRpcEntry {
@@ -108,6 +168,13 @@ class _Provided {
 class FileTransferNode {
   final RnsIdentity identity; // our identity (must hold private keys)
   final FileSource source; // what we serve
+
+  /// A source for one link, when who asks matters ([FilePlane]).
+  final FileSource Function(String linkId)? sourceFor;
+
+  /// Set by a host that draws: everything that carries file bytes is done
+  /// there and not here. This node then decides, asks and hands over.
+  FilePlane? plane;
   final void Function(Uint8List raw) send; // e.g. transport.sendOnAll
   final void Function(String msg)? log;
 
@@ -234,6 +301,16 @@ class FileTransferNode {
   /// answers on our direct link, so the DHT/file links below become routable.
   final void Function(Uint8List destHash)? requestPath;
 
+  /// The route to [destHash] did not carry a link: the host forgets it and
+  /// asks for another (RnsTransport.pathFailed). Without this a wrong route
+  /// stayed: a phone took a seeder for a neighbour on its LAN and tried
+  /// that for ever, with the hub it is reached through connected
+  /// (2026-12-27).
+  final void Function(Uint8List destHash)? pathFailed;
+
+  /// Direct lanes to holders behind a hub, when the host wants them.
+  FileDirect? direct;
+
   /// Called when we serve a file's manifest to another node (one download by a
   /// peer), with the 32-byte file hash and the requester key (the link id).
   /// Drives the per-file download metric and per-folder unique-leecher count.
@@ -244,7 +321,7 @@ class FileTransferNode {
   /// [linkIdHex] is the link the offer arrived on: an Archiver treats the LINK
   /// as policy, because a peer that reached it over the LAN, Bluetooth or LoRa
   /// has no route to anywhere else, and that data dies if it is refused.
-  final DepositVerdict Function(Uint8List sha, int size, String ext,
+  final FutureOr<DepositVerdict> Function(Uint8List sha, int size, String ext,
       String pubHex, String sigHex, String linkIdHex)? onDepositOffer;
   final void Function(
       Uint8List sha, Uint8List bytes, String originPubHex, int tier, String ext)?
@@ -253,6 +330,7 @@ class FileTransferNode {
   FileTransferNode({
     required this.identity,
     required this.source,
+    this.sourceFor,
     required this.send,
     this.log,
     bool enableDht = false,
@@ -262,6 +340,7 @@ class FileTransferNode {
     this.hasPathForDest,
     this.awaitPathForDest,
     this.requestPath,
+    this.pathFailed,
     this.onLinkOpened,
     this.nextHopMtuForDest,
     this.onServed,
@@ -388,8 +467,14 @@ class FileTransferNode {
   /// consumed (so the caller can skip announce handling). Safe to call for every
   /// packet.
   Future<bool> handlePacket(RnsPacket p, {int arrivalHwMtu = kRnsMtu}) async {
+    final far = plane;
     // 1) A peer opening a link to one of our destinations.
     if (p.packetType == RnsPacketType.linkRequest) {
+      if (far != null && RnsCrypto.constantTimeEquals(p.destHash, filesDestHash)) {
+        far.packet(p.pack(), arrivalHwMtu,
+            opens: _hex(RnsLink.linkIdFromRequest(p)));
+        return true;
+      }
       if (RnsCrypto.constantTimeEquals(p.destHash, filesDestHash)) {
         await _acceptLink(p, arrivalHwMtu);
         return true;
@@ -412,6 +497,10 @@ class FileTransferNode {
     // 2) Traffic on an existing link (handshake proof, link data, resource).
     if (p.destType == RnsDestType.link) {
       final id = _hex(p.destHash);
+      if (far != null && far.owns(id)) {
+        far.packet(p.pack(), arrivalHwMtu);
+        return true;
+      }
       final serve = _serve[id];
       if (serve != null) {
         _onServePacket(serve, p);
@@ -498,10 +587,13 @@ class FileTransferNode {
           '(arrivalHwMtu=$arrivalHwMtu)');
       final entry = _ServeEntry(
         link,
-        FileServeSession(link, source,
+        FileServeSession(link, sourceFor?.call(id) ?? source,
             quota: serveQuota,
             requesterId: id,
             onServed: onServed,
+            onDirect: (signal) =>
+                direct?.lanes.answer(id.substring(0, 16), signal) ??
+                Future.value(null),
             onDepositOffer: onDepositOffer,
             onDepositStore: onDepositStore,
             sendLater: (outs) {
@@ -568,6 +660,8 @@ class FileTransferNode {
     RnsIdentity providerPublicIdentity,
     Duration timeout,
   ) async {
+    final far = plane;
+    if (far != null) return far.fetch(fileHash, providerPublicIdentity, timeout);
     // The link handshake (request -> proof -> RTT) can be lost over a lossy,
     // high-RTT cross-network path: the responder's LRPROOF in particular is sent
     // on all interfaces and a copy can be dropped before it returns. Re-sending
@@ -835,6 +929,10 @@ class FileTransferNode {
     RnsIdentity hostPublicIdentity, {
     Duration timeout = const Duration(seconds: 60),
   }) async {
+    final far = plane;
+    if (far != null) {
+      return far.deposit(sha, bytes, ext, pub, sig, hostPublicIdentity, timeout);
+    }
     final link =
         await RnsLink.initiator(hostPublicIdentity, kFilesApp, kFilesAspects);
     link.nextHop =
@@ -843,6 +941,7 @@ class FileTransferNode {
     final entry = _DepositEntry(link, sha, bytes, ext, pub, sig, Completer<bool>());
     final id = _hex(link.linkId!);
     _deposit[id] = entry;
+    onLinkOpened?.call(link.linkId!, link.destHash);
     entry.timeout = Timer(timeout, () {
       if (!entry.done.isCompleted) {
         log?.call('files: deposit timeout ${_hex(sha)}');
@@ -887,6 +986,17 @@ class FileTransferNode {
   // ── DHT over Reticulum links ───────────────────────────────────────────────
   /// Resolve providers for [sha256] via the DHT, then fetch the file from
   /// several of them in parallel (multi-source). Returns the verified bytes.
+  /// What [plane] says of a whole-file fetch; [total] 0: it ended.
+  void noteProgress(Uint8List sha256, int received, int total) {
+    final k = _hex(sha256);
+    if (total <= 0) {
+      _fetchProgress.remove(k);
+    } else {
+      _fetchProgress[k] = (received: received, total: total);
+    }
+    onFetchProgress?.call(sha256);
+  }
+
   /// Live download progress (received, total bytes) for an in-flight
   /// content-addressed fetch of [sha256], or null when nothing is downloading.
   ({int received, int total})? fetchProgress(Uint8List sha256) =>
@@ -971,7 +1081,7 @@ class FileTransferNode {
     Duration timeout = const Duration(minutes: 20),
   }) async {
     final out = Uint8List(size);
-    final ok = await _pieceSwarm(
+    final ok = await fetchFilePiecesTo(
         fileHash: fileHash,
         size: size,
         pieceSize: pieceSize,
@@ -979,13 +1089,14 @@ class FileTransferNode {
         providers: providers,
         maxPeers: maxPeers,
         timeout: timeout,
-        accept: (piece, bytes) => out.setRange(
+        writePiece: (piece, bytes) async => out.setRange(
             piece * pieceSize, piece * pieceSize + bytes.length, bytes));
     if (!ok) return null;
     // The whole file must still hash to what was asked for. Every piece was
     // verified, so this can only fail if the piece-hash LIST itself was wrong —
     // which is worth knowing loudly rather than quietly returning bad bytes.
-    final h = Uint8List.fromList(crypto.sha256.convert(out).bytes);
+    final h = await plane?.sha256(out) ??
+        Uint8List.fromList(crypto.sha256.convert(out).bytes);
     if (!RnsCrypto.constantTimeEquals(h, fileHash)) {
       log?.call('files: pieces all verified but the file hash does not match — '
           'the piece-hash list is wrong');
@@ -998,8 +1109,7 @@ class FileTransferNode {
   /// handed to [writePiece] (the caller writes it at `piece * pieceSize` in a
   /// file on disk) and never kept here, so a 60 MB update costs one piece of
   /// memory. [already] are the pieces the caller holds from an earlier
-  /// attempt (a resume); they are not asked for again. [onPiece] says each
-  /// new one landed, for the caller to note what it has. True once every
+  /// attempt (a resume); they are not asked for again. True once every
   /// piece is written; the caller hashes the whole file itself (off the
   /// isolate that draws), as only it can read it back.
   Future<bool> fetchFilePiecesTo({
@@ -1013,199 +1123,88 @@ class FileTransferNode {
     int maxPeers = 4,
     Duration timeout = const Duration(minutes: 20),
   }) async {
-    // Writes go one after another, in the order the pieces were verified.
-    var writes = Future<void>.value();
-    Object? failed;
-    final ok = await _pieceSwarm(
+    if (providers.isEmpty) return false;
+    final packed = BytesBuilder(copy: false);
+    for (final h in pieceHashes) {
+      packed.add(h);
+    }
+    final swarm = pieceSwarm(
         fileHash: fileHash,
         size: size,
         pieceSize: pieceSize,
-        pieceHashes: pieceHashes,
-        providers: providers,
-        maxPeers: maxPeers,
-        timeout: timeout,
+        hashes: packed.takeBytes(),
         already: already,
-        accept: (piece, bytes) {
-          writes = writes.then((_) => writePiece(piece, bytes)).catchError(
-              (Object e) {
-            failed ??= e;
-          });
-        });
-    await writes;
-    if (failed != null) {
-      log?.call('files: writing a piece failed: $failed');
-      return false;
+        maxPeers: maxPeers,
+        accept: writePiece)
+      ..add([for (final p in providers) SwarmSource(p)]);
+    final deadline = Timer(timeout, swarm.cancel);
+    try {
+      final ok = await swarm.run();
+      if (!ok) {
+        log?.call('files: piece fetch incomplete '
+            '(${swarm.have}/${swarm.count})');
+      }
+      return ok;
+    } finally {
+      deadline.cancel();
     }
-    return ok;
   }
 
-  /// The swarm behind both: every piece verified against [pieceHashes] and
-  /// handed to [accept] once; true when all of them were.
-  Future<bool> _pieceSwarm({
+  /// The download of [fileHash] in pieces over this node's links
+  /// ([PieceSwarm]): the caller adds sources to it as it learns of them, may
+  /// change its order while it runs, and calls [PieceSwarm.run].
+  /// [hashes]: the pieces' SHA-256, 32 bytes each (the `.xpl`).
+  PieceSwarm pieceSwarm({
     required Uint8List fileHash,
     required int size,
     required int pieceSize,
-    required List<Uint8List> pieceHashes,
-    required List<RnsIdentity> providers,
-    required void Function(int piece, Uint8List bytes) accept,
-    Set<int> already = const {},
-    int maxPeers = 4,
-    Duration timeout = const Duration(minutes: 20),
-  }) async {
-    final count = pieceCountFor(size, pieceSize);
-    if (count == 0 || pieceHashes.length != count || providers.isEmpty) {
-      return false;
-    }
+    required Uint8List hashes,
+    required Future<void> Function(int piece, Uint8List bytes) accept,
+    Future<bool> Function(int piece, Uint8List bytes)? verify,
+    Iterable<int> already = const [],
+    PieceOrder order = PieceOrder.any,
+    int head = 0,
+    int maxPeers = 8,
+    void Function()? onProgress,
+  }) {
     final key = _hex(fileHash);
-    final done = List<bool>.filled(count, false);
-    var haveCount = 0;
-    for (final i in already) {
-      if (i >= 0 && i < count && !done[i]) {
-        done[i] = true;
-        haveCount++;
-      }
-    }
-    if (haveCount == count) return true;
-    _pieceProgress[key] = (have: haveCount, total: count);
-
-    // Open up to maxPeers links, in parallel. A peer that never completes its
-    // handshake, or holds nothing, simply isn't in the swarm.
-    final peers = <_PieceEntry>[];
-    await Future.wait([
-      for (final p in providers.take(maxPeers))
-        _openPiecePeer(p, fileHash, pieceSize).then((e) {
-          if (e != null) peers.add(e);
-        }).catchError((Object err) {
-          // A peer that cannot be opened is not a swarm failure — but swallowing
-          // WHY is how a swarm that never forms looks like a swarm with nothing
-          // in it.
-          log?.call('files: piece peer failed: $err');
-        }),
-    ]);
-    if (peers.isEmpty) {
-      log?.call('files: no piece peers answered for ${key.substring(0, 8)}');
-      _pieceProgress.remove(key);
-      return false;
-    }
-    log?.call('files: piece swarm for ${key.substring(0, 8)}: '
-        '${peers.length} peer(s), $count piece(s) of $pieceSize B');
-
-    final deadline = DateTime.now().add(timeout);
-    final inFlight = <int, Set<_PieceEntry>>{}; // piece -> peers asked
-
-    // The loop re-plans when a request settles (a piece landed, failed, or
-    // its peer went away: [_closePiecePeer] settles it too), never on a
-    // clock. It used to look again every 20 ms, 50 ms with every peer busy.
-    var changed = Completer<void>();
-    void settle() {
-      if (!changed.isCompleted) changed.complete();
-    }
-
-    Future<void> nextChange() async {
-      final left = deadline.difference(DateTime.now());
-      if (left > Duration.zero) {
-        try {
-          await changed.future.timeout(left);
-        } on TimeoutException {
-          // The deadline: the loop condition ends it.
-        }
-      }
-      changed = Completer<void>();
-    }
-
-    try {
-      while (haveCount < count && DateTime.now().isBefore(deadline)) {
-        final live = peers.where((p) => !p.dead && p.pending == null).toList();
-        if (live.isEmpty) {
-          if (peers.every((p) => p.dead)) break; // swarm is gone
-          await nextChange();
-          continue;
-        }
-
-        // What is left, rarest first: the piece the fewest peers hold is the one
-        // that vanishes when its only holder does.
-        final want = <int>[];
-        for (var i = 0; i < count; i++) {
-          if (!done[i]) want.add(i);
-        }
-        want.sort((a, b) => _holdersOf(peers, a).compareTo(_holdersOf(peers, b)));
-
-        // Endgame: with only a few pieces left, ask EVERY idle peer for them and
-        // take the first answer. Otherwise one slow peer owns the last 2%.
-        final endgame = want.length <= live.length;
-
-        var assigned = 0;
-        for (final piece in want) {
-          if (assigned >= live.length) break;
-          final asked = inFlight.putIfAbsent(piece, () => <_PieceEntry>{});
-          for (final peer in live) {
-            if (peer.pending != null) continue;
-            if (!(peer.session.mask?.has(piece) ?? false)) continue;
-            if (asked.contains(peer)) continue;
-            if (!endgame && asked.isNotEmpty) break; // one peer per piece
-            asked.add(peer);
-            assigned++;
-            // ignore: discarded_futures
-            _requestPiece(peer, piece, pieceSize, size).then((bytes) {
-              if (bytes == null) return;
-              if (done[piece]) return; // an endgame duplicate lost the race
-              final h =
-                  Uint8List.fromList(crypto.sha256.convert(bytes).bytes);
-              if (!RnsCrypto.constantTimeEquals(h, pieceHashes[piece])) {
-                // The signed hash says these bytes are not the piece. Drop the
-                // peer: a source that hands us garbage once will do it again,
-                // and every other piece it gave us is now suspect only in the
-                // sense that it was also checked — so we keep those and stop
-                // asking this one.
-                log?.call('files: piece $piece failed its signed hash — '
-                    'dropping that peer');
-                peer.dead = true;
-                _closePiecePeer(peer);
-                return;
-              }
-              done[piece] = true;
-              accept(piece, bytes);
-              haveCount++;
-              peer.served++;
-              _pieceProgress[key] = (have: haveCount, total: count);
-              onFetchProgress?.call(fileHash);
-            }).whenComplete(() {
-              asked.remove(peer);
-              settle();
-            });
-            if (!endgame) break;
-          }
-        }
-        await nextChange();
-      }
-    } finally {
-      for (final p in peers) {
-        _closePiecePeer(p);
-      }
-      _pieceProgress.remove(key);
-    }
-
-    if (haveCount < count) {
-      log?.call('files: piece fetch incomplete ($haveCount/$count)');
-      return false;
-    }
-    return true;
+    late final PieceSwarm swarm;
+    swarm = PieceSwarm(
+        size: size,
+        pieceSize: pieceSize,
+        hashes: hashes,
+        // Checked in the plane as it came.
+        verify: verify ??
+            (plane == null
+                ? null
+                : (_, bytes) async => FilePlane.pieceVerdict[bytes] ?? false),
+        already: already,
+        order: order,
+        head: head,
+        maxPeers: maxPeers,
+        // Small files have too few pieces for it.
+        perSource: size > 8 * pieceSize ? 2 : 1,
+        log: (m) => log?.call('files: ${key.substring(0, 8)}: $m'),
+        open: (s) =>
+            plane?.open(s.identity, fileHash, pieceSize,
+                hashes: verify == null ? hashes : null) ??
+            openPeer(s.identity, fileHash, pieceSize),
+        accept: (piece, bytes) async {
+          _pieceProgress[key] = (have: swarm.have, total: swarm.count);
+          await accept(piece, bytes);
+          onFetchProgress?.call(fileHash);
+          if (swarm.complete) _pieceProgress.remove(key);
+        },
+        onProgress: onProgress);
+    return swarm;
   }
 
-  int _holdersOf(List<_PieceEntry> peers, int piece) {
-    var n = 0;
-    for (final p in peers) {
-      if (!p.dead && (p.session.mask?.has(piece) ?? false)) n++;
-    }
-    return n;
-  }
-
-  /// Ask one peer for one piece. Completes with the bytes, or null.
-  Future<Uint8List?> _requestPiece(
-      _PieceEntry peer, int piece, int pieceSize, int size) {
-    final offset = piece * pieceSize;
-    final len = (offset + pieceSize > size) ? size - offset : pieceSize;
-    return _requestRange(peer, offset, len);
+  /// A link to [holder], held open and asked for one range at a time. Null
+  /// when it is not reached or has nothing of the file.
+  Future<SwarmPeer?> openPeer(
+      RnsIdentity holder, Uint8List fileHash, int pieceSize) async {
+    final e = await _openPiecePeer(holder, fileHash, pieceSize);
+    return e == null ? null : _LinkPeer(this, e, pieceSize);
   }
 
   /// Links kept for [readRange], by provider and file, each closed after
@@ -1222,6 +1221,10 @@ class FileTransferNode {
   Future<({Uint8List bytes, int size})?> readRange(
       RnsIdentity provider, Uint8List fileHash, int offset, int length,
       {int pieceSize = 1 << 20}) async {
+    final far = plane;
+    if (far != null) {
+      return far.readRange(provider, fileHash, offset, length, pieceSize);
+    }
     final key = '${provider.hexHash}|${_hex(fileHash)}';
     var r = _ranges.remove(key);
     r?.idle.cancel();
@@ -1298,6 +1301,28 @@ class FileTransferNode {
     return bytes;
   }
 
+  /// How long a holder has to answer the link request.
+  static Duration linkWithin = const Duration(seconds: 15);
+
+  /// After how many silences of 4 s in a row, with a request out, a link is
+  /// taken for lost.
+  static int linkQuiet = 3;
+
+  /// Asks an open peer again which pieces it has.
+  Future<void> _refreshPiecePeer(_PieceEntry e, int pieceSize) async {
+    if (e.moved) return _closePiecePeer(e);
+    if (e.dead || e.pending != null) return;
+    final c = Completer<void>();
+    e.pending = c;
+    e.session.mask = null;
+    send(e.session.askHave(pieceSize).pack());
+    e.stall?.start();
+    await c.future;
+    e.stall?.stop();
+    e.pending = null;
+    if (e.session.mask == null) _closePiecePeer(e);
+  }
+
   /// Open a link to one provider and ask what it holds. Null when the handshake
   /// never completes or the peer holds nothing of this file.
   Future<_PieceEntry?> _openPiecePeer(
@@ -1320,9 +1345,18 @@ class FileTransferNode {
     // Stall recovery while a request is out: after 4 s with nothing from the
     // peer, re-request the missing parts. Started with each request, pushed
     // back by each packet ([_onPiecePacket]), stopped when it settles.
-    entry.stall = StallWatch(const Duration(seconds: 4), (_) {
+    // Silent for [linkQuiet] times that, the link is gone (a hub forgot it):
+    // whoever waits opens a new one.
+    entry.stall = StallWatch(const Duration(seconds: 4), (stalls) {
       if (entry.dead || entry.pending == null) {
         entry.stall?.stop();
+        return;
+      }
+      if (stalls >= linkQuiet) {
+        log?.call('files: a link went silent, dropped');
+        final lane = entry.lane;
+        if (lane != null) return direct?.lanes.drop(lane);
+        _closePiecePeer(entry);
         return;
       }
       for (final out in entry.session.retry()) {
@@ -1330,14 +1364,15 @@ class FileTransferNode {
       }
     });
 
+    var up = false;
     try {
-      final ok = await ready.future.timeout(const Duration(seconds: 30));
-      if (!ok) {
-        _closePiecePeer(entry);
-        return null;
-      }
+      up = await ready.future.timeout(linkWithin);
     } on TimeoutException {
+      // said below
+    }
+    if (!up) {
       _closePiecePeer(entry);
+      pathFailed?.call(link.destHash);
       return null;
     }
 
@@ -1359,7 +1394,88 @@ class FileTransferNode {
       _closePiecePeer(entry);
       return null;
     }
+    entry.lane = direct?.laneOf(link.destHash);
+    if (mask.size >= directFrom) unawaited(_goDirect(entry));
     return entry;
+  }
+
+  /// A file smaller than this is not worth a lane of its own.
+  static int directFrom = 1 << 20;
+
+  /// A holder that could not be reached directly is asked again after this.
+  static Duration directAgain = const Duration(minutes: 10);
+
+  /// One that did not answer the offer is asked once more after this, while
+  /// the link is there: late or lost is not a no.
+  static Duration directUnheard = const Duration(seconds: 30);
+  final Map<String, int> _directAsked = {}; // destination -> when
+
+  /// Offers the holder at the end of [e] a direct lane, and moves what is
+  /// fetched from it there. The hub serves until then, and when it fails.
+  Future<void> _goDirect(_PieceEntry e) async {
+    final d = direct;
+    final dest = e.link.destHash;
+    if (d == null || !d.worth(dest)) return;
+    final key = _hex(dest);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (_directAsked[key] ?? -1 << 40) < directAgain.inMilliseconds) {
+      return;
+    }
+    if (_directAsked.length > 256) _directAsked.clear();
+    _directAsked[key] = now;
+    final id = _hex(e.link.linkId!).substring(0, 16);
+    // A small file is often here before the answer is. Its link closed under
+    // the question, and nobody asked again for [directAgain]: one download in
+    // two of 6 MiB on a fast way left all that followed on the hub.
+    e.offering = true;
+    var unheard = false;
+    Uint8List? answer;
+    try {
+      final signal = await d.lanes.offer(id);
+      if (signal != null && !e.dead) {
+        send(e.session.askDirect(signal).pack());
+        answer = await e.session.direct!.future.timeout(DirectLanes.answerWithin);
+      }
+    } on TimeoutException {
+      // It does not know the question, the link is gone, or the answer is
+      // behind too much else.
+      unheard = true;
+    }
+    e.offering = false;
+    if (answer == null) {
+      if (e.dead) _directAsked.remove(key); // the next file may ask
+      d.lanes.drop(DirectLanes.labelOf(id));
+      if (unheard && !e.dead && !e.offeredTwice) {
+        e.offeredTwice = true;
+        Timer(directUnheard, () {
+          if (e.dead || e.lane != null || e.moved) return;
+          _directAsked.remove(key);
+          unawaited(_goDirect(e));
+        });
+      }
+    }
+    if (e.closeAfter) _closePiecePeer(e);
+    if (answer == null) return;
+    if (answer.isEmpty || !await d.lanes.accept(id, answer)) return;
+    // The holder says on the lane who it is; from then on the path to it is
+    // the lane.
+    if (!await d.arrived(dest, DirectLanes.labelOf(id))) return;
+    _directAsked.remove(key); // it works: worth asking when it closes
+    for (final o in _pieces.values) {
+      if (o.lane == null && _hex(o.link.destHash) == key) o.moved = true;
+    }
+  }
+
+  /// Lane [label] closed: what ran over it is opened again, through the hub.
+  void directClosed(String label) {
+    for (final e in _pieces.values.toList()) {
+      if (e.lane != label) continue;
+      final dest = e.link.destHash;
+      // It closed under a download: not offered again at once.
+      _directAsked[_hex(dest)] = DateTime.now().millisecondsSinceEpoch;
+      _closePiecePeer(e);
+      pathFailed?.call(dest);
+    }
   }
 
   void _onPiecePacket(_PieceEntry e, RnsPacket p) {

@@ -75,4 +75,28 @@ void main() {
     expect(s['strangerServedToday'], 250,
         reason: "the friend's 900 bytes are not the strangers' problem");
   });
+
+  test('what is shared on purpose is not from the budget for strangers', () {
+    final q = quota(strangerBudget: 1000);
+    final mine = Uint8List.fromList(List.filled(32, 9));
+    q.onPurpose = (sha) => sha.first == 9;
+    for (var i = 0; i < 100; i++) {
+      expect(q.canServe(stranger, mine, 1 << 20), isTrue);
+      q.record(stranger, mine, 1 << 20);
+    }
+    expect(q.canServe(stranger, _sha, 900), isTrue,
+        reason: 'nor does it use that budget up');
+    expect(q.canServe(stranger, _sha, 1100), isFalse);
+    q.servingAllowed = false; // mobile data
+    expect(q.canServe(stranger, mine, 1), isFalse);
+  });
+
+  test('none: for a node whose host decides', () {
+    final q = ServeQuota.none();
+    for (var i = 0; i < 1000; i++) {
+      expect(q.canServe('', _sha, 1 << 30), isTrue);
+      q.record('', _sha, 1 << 30);
+    }
+    expect(q.available, isTrue);
+  });
 }

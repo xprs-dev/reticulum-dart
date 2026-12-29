@@ -18,7 +18,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart' as crypto;
+import 'rns_crypto.dart';
 
 import 'rns_stamps_work.dart';
 
@@ -183,7 +183,7 @@ class RnsStamps {
   // ── Checking ────────────────────────────────────────────────────────────
 
   static Uint8List _hash(List<int> workblock, List<int> stamp) =>
-      Uint8List.fromList(crypto.sha256.convert([...workblock, ...stamp]).bytes);
+      RnsCrypto.fullHashOf([workblock, stamp]);
 
   /// Whether [stamp] meets [cost] for [workblock].
   static bool valid(List<int> stamp, double cost, List<int> workblock) {

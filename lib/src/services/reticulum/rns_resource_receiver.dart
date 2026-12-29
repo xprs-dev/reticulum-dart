@@ -432,7 +432,7 @@ class RnsResourceReceiver {
   bool ingestPart(Uint8List part) {
     if (_segmentComplete || _complete) return _segmentComplete;
     final mapHash = _hex(Uint8List.sublistView(
-        RnsCrypto.fullHash([...part, ..._mapRandom]), 0, _mapHashLen));
+        RnsCrypto.fullHashOf([part, _mapRandom]), 0, _mapHashLen));
     final idx = _hashIndex[mapHash];
     if (idx == null || _parts.containsKey(idx)) return false; // unknown/dup
     _parts[idx] = Uint8List.fromList(part);
@@ -484,12 +484,12 @@ class RnsResourceReceiver {
     // sender, e.g. reference RNS, where seg size < total). Per-segment integrity
     // is verified by the resource_hash; the total is checked once assembled.
     final check = Uint8List.sublistView(
-        RnsCrypto.fullHash([...segData, ..._mapRandom]), 0, _hashLen);
+        RnsCrypto.fullHashOf([segData, _mapRandom]), 0, _hashLen);
     if (!RnsCrypto.constantTimeEquals(check, _resourceHash)) {
       return _fail('resource hash mismatch');
     }
     _assembled.add(segData);
-    _pendingProof = RnsCrypto.fullHash([...segData, ..._resourceHash]);
+    _pendingProof = RnsCrypto.fullHashOf([segData, _resourceHash]);
     _segmentComplete = true;
     if (_segIndex + 1 >= _totalSegments) {
       final full = _assembled.toBytes();

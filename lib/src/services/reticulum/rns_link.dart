@@ -51,30 +51,32 @@ class RnsLink {
   late final Uint8List _xPrv;
   late final Uint8List _xPub;
 
-  // The ephemeral Ed25519 PUBLIC key is only placed in the request/proof; its
-  // private half is never used (it would only matter for the optional,
-  // unimplemented link-identify step), so minting a fresh keypair per link was
-  // a full Curve25519 scalar multiplication spent on a key we never sign with.
-  // On a node answering a stream of inbound relay queries that was one of the
-  // hottest things the CPU did. Share one rotating pair instead: rotated
-  // periodically so it stays a short-lived value rather than a permanent
-  // cross-link identifier, at ~zero cost.
+  // The ephemeral Ed25519 pair: the public half goes in the request, the
+  // private half signs only what an initiator proves (channel packets,
+  // [provePacket]). Minting a fresh pair per link was a full Curve25519 scalar
+  // multiplication, on a node answering a stream of inbound relay queries one
+  // of the hottest things the CPU did. Share one rotating pair instead:
+  // rotated periodically so it stays a short-lived value rather than a
+  // permanent cross-link identifier, at ~zero cost.
   late final Uint8List _edPub;
+  Uint8List? _edPrv;
 
-  static Uint8List? _sharedEdPub;
-  static int _sharedEdPubAt = 0;
-  static const int _sharedEdPubTtlMs = 10 * 60 * 1000;
+  /// The key the peer signs its packet proofs with: the initiator's from its
+  /// request, or the destination's own.
+  Uint8List? _peerEdPub;
 
-  static Future<Uint8List> _ephemeralEdPub() async {
+  static ({Uint8List priv, Uint8List pub})? _sharedEd;
+  static int _sharedEdAt = 0;
+  static const int _sharedEdTtlMs = 10 * 60 * 1000;
+
+  static Future<({Uint8List priv, Uint8List pub})> _ephemeralEd() async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final cached = _sharedEdPub;
-    if (cached != null && now - _sharedEdPubAt < _sharedEdPubTtlMs) {
-      return cached;
-    }
+    final cached = _sharedEd;
+    if (cached != null && now - _sharedEdAt < _sharedEdTtlMs) return cached;
     final e = await RnsCrypto.ed25519Generate();
-    _sharedEdPub = e.pub;
-    _sharedEdPubAt = now;
-    return e.pub;
+    _sharedEd = e;
+    _sharedEdAt = now;
+    return e;
   }
 
   Uint8List? linkId;
@@ -138,7 +140,9 @@ class RnsLink {
     final x = await RnsCrypto.x25519Generate();
     link._xPrv = x.priv;
     link._xPub = x.pub;
-    link._edPub = await _ephemeralEdPub();
+    link._edPub = (await _ephemeralEd()).pub;
+    link._peerEdPub =
+        Uint8List.fromList(data.sublist(_ecPubHalf, 2 * _ecPubHalf));
     final shared = await RnsCrypto.x25519Shared(x.priv, link._peerXPub!);
     link._derivedKey = RnsCrypto.hkdf(64, shared, salt: link.linkId, context: null);
     link._token = RnsToken(link._derivedKey!);
@@ -256,7 +260,12 @@ class RnsLink {
   ) async {
     final destHash = RnsDestination.hash(destinationIdentity, appName, aspects);
     final link = RnsLink._(destinationIdentity, destHash);
-    link._edPub = await _ephemeralEdPub();
+    final ed = await _ephemeralEd();
+    link._edPub = ed.pub;
+    link._edPrv = ed.priv;
+    link._peerEdPub = Uint8List.fromList(destinationIdentity
+        .getPublicKey()
+        .sublist(_ecPubHalf, 2 * _ecPubHalf));
     // Reticulum 1.6: a destination that announced a link cost takes only a
     // request whose ephemeral X25519 key is a stamp for it (dest hash +
     // ephemeral Ed25519 key). Unstamped when none turns up: an older node
@@ -502,14 +511,16 @@ class RnsLink {
         context: RnsContext.linkIdentify);
   }
 
-  /// Responder: the proof that [p], a DATA packet on this link, arrived
-  /// (RNS Link.prove_packet, explicit form): packet hash + our signature
-  /// over it, a PROOF to the link, not encrypted.
+  /// The proof that [p], a DATA packet on this link, arrived (RNS
+  /// Link.prove_packet, explicit form): packet hash + our signature over it,
+  /// a PROOF to the link, not encrypted. A responder signs with its
+  /// destination's identity, an initiator with the key of its request.
   Future<RnsPacket> provePacket(RnsPacket p) async {
     final id = _localIdentity;
-    if (id == null) throw StateError('provePacket is responder-only');
     final h = p.packetHash();
-    final sig = await id.sign(h);
+    final sig = id != null
+        ? await id.sign(h)
+        : await RnsCrypto.ed25519Sign(_edPrv!, h);
     return RnsPacket(
       destHash: linkId!,
       data: Uint8List.fromList([...h, ...sig]),
@@ -520,6 +531,21 @@ class RnsLink {
       context: RnsContext.none,
     );
   }
+
+  /// Did the peer sign [p], the proof of a packet we sent on this link? The
+  /// caller has matched the packet hash in its first 32 bytes.
+  Future<bool> validatePacketProof(RnsPacket p) async {
+    final key = _peerEdPub;
+    if (key == null || p.data.length != 32 + _sigLen) return false;
+    return RnsCrypto.ed25519Verify(
+        key,
+        Uint8List.fromList(p.data.sublist(0, 32)),
+        Uint8List.fromList(p.data.sublist(32)));
+  }
+
+  /// How many bytes one encrypted DATA packet on this link holds (RNS
+  /// Link.mdu): the MTU less a header and the token, in whole AES blocks.
+  int get mdu => ((mtu - 1 - 19 - 48) ~/ 16) * 16 - 1;
 
   /// Decrypt an inbound DATA packet addressed to this link.
   Uint8List decrypt(RnsPacket p) {

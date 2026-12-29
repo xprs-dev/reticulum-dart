@@ -65,6 +65,15 @@ class ServeQuota {
     this.trustOf,
   });
 
+  /// No limit: somebody else decides.
+  ServeQuota.none() : this(enabled: false);
+
+  /// Is the file with this hash shared on purpose by the owner of the device
+  /// (one of a torrent made here)? The budgets for strangers are for what a
+  /// device keeps for others by the way; what is offered to the world is given
+  /// while serving is allowed at all.
+  bool Function(Uint8List sha)? onPurpose;
+
   Requester _levelOf(String requester) =>
       trustOf?.call(requester) ?? Requester.stranger;
 
@@ -97,6 +106,7 @@ class ServeQuota {
     if (_levelOf(requester) == Requester.trusted) return true;
 
     if (!servingAllowed) return false;
+    if (onPurpose?.call(sha) ?? false) return true;
     if (_strangerToday + bytes > strangerDailyBudgetBytes) return false;
     if (_globalToday + bytes > dailyBudgetBytes) return false;
     if ((_perReqToday[requester] ?? 0) + bytes > perRequesterBytes) return false;
@@ -123,7 +133,7 @@ class ServeQuota {
     bytesServedTotal += bytes;
     requestsServedTotal++;
 
-    if (!enabled) return;
+    if (!enabled || (onPurpose?.call(sha) ?? false)) return;
     _globalToday += bytes;
     if (_levelOf(requester) == Requester.stranger) _strangerToday += bytes;
     _perReqToday[requester] = (_perReqToday[requester] ?? 0) + bytes;
