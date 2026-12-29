@@ -1183,7 +1183,7 @@ class FileTransferNode {
 
   /// Links kept for [readRange], by provider and file, each closed after
   /// [rangeIdle] without a read.
-  final Map<String, ({_PieceEntry peer, Timer idle})> _ranges = {};
+  final Map<String, ({_PieceEntry peer, DateTime usedAt, Timer idle})> _ranges = {};
   static Duration rangeIdle = const Duration(minutes: 1);
 
   /// Bytes `[offset, offset+length)` of [fileHash] from [provider], with the
@@ -1204,26 +1204,29 @@ class FileTransferNode {
     r?.idle.cancel();
     var peer = r?.peer;
     if (peer != null && peer.dead) peer = null;
+    // One that was quiet proves itself before it is used: when its other end
+    // was started again nothing says so here. The read on it waited 12 s and
+    // came back empty, and a holder that was there counted as gone
+    // (2026-12-29).
+    if (peer != null &&
+        DateTime.now().difference(r!.usedAt) > const Duration(seconds: 3) &&
+        !await _stillHas(peer, pieceSize, const Duration(seconds: 5))) {
+      _closePiecePeer(peer);
+      peer = null;
+    }
     peer ??= await _openPiecePeer(provider, fileHash, pieceSize);
     if (peer == null) {
       log?.call('files: range of ${_hex(fileHash).substring(0, 8)} from '
-          '${provider.hexHash.substring(0, 8)}: no link or no answer to have');
+          '${provider.hexHash.substring(0, 8)}: none');
       return null;
     }
     var size = peer.session.mask?.size ?? 0;
     if (offset + length > size) {
       // It may have grown since the link was opened: asked again.
-      final c = Completer<void>();
-      peer.pending = c;
-      peer.session.mask = null;
-      send(peer.session.askHave(pieceSize).pack());
-      try {
-        await c.future.timeout(const Duration(seconds: 30));
-      } on TimeoutException {
+      if (!await _stillHas(peer, pieceSize, const Duration(seconds: 30))) {
         _closePiecePeer(peer);
         return null;
       }
-      peer.pending = null;
       size = peer.session.mask?.size ?? 0;
     }
     if (offset >= size && !(offset == 0 && size == 0)) {
@@ -1242,9 +1245,25 @@ class FileTransferNode {
     return (bytes: bytes, size: size);
   }
 
+  /// Asks [peer] what it has now; false when it says nothing [within].
+  Future<bool> _stillHas(_PieceEntry peer, int pieceSize, Duration within) async {
+    final c = Completer<void>();
+    peer.pending = c;
+    peer.session.mask = null;
+    send(peer.session.askHave(pieceSize).pack());
+    try {
+      await c.future.timeout(within);
+    } on TimeoutException {
+      return false;
+    }
+    peer.pending = null;
+    return !peer.dead;
+  }
+
   void _keepRange(String key, _PieceEntry peer) {
     _ranges[key] = (
       peer: peer,
+      usedAt: DateTime.now(),
       idle: Timer(rangeIdle, () {
         final r = _ranges.remove(key);
         if (r != null) _closePiecePeer(r.peer);
@@ -1344,7 +1363,12 @@ class FileTransferNode {
     } on TimeoutException {
       // said below
     }
+    // Which of the three it was is said: each has another cause.
+    final who = '${id.substring(0, 8)} to ${provider.hexHash.substring(0, 8)}';
     if (!up) {
+      log?.call('files: link $who: no proof in ${linkWithin.inSeconds} s '
+          '(next hop ${link.nextHop == null ? 'none' : _hex(link.nextHop!).substring(0, 8)}, '
+          'mtu ${link.mtu})');
       _closePiecePeer(entry);
       pathFailed?.call(link.destHash);
       return null;
@@ -1358,6 +1382,7 @@ class FileTransferNode {
     try {
       await c.future.timeout(const Duration(seconds: 30));
     } on TimeoutException {
+      log?.call('files: link $who: up, no answer to have');
       _closePiecePeer(entry);
       return null;
     }
@@ -1365,6 +1390,7 @@ class FileTransferNode {
     entry.pending = null;
     final mask = entry.session.mask;
     if (mask == null || mask.isEmpty) {
+      log?.call('files: link $who: has nothing of it');
       _closePiecePeer(entry);
       return null;
     }

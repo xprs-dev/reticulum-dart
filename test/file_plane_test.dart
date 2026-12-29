@@ -195,6 +195,25 @@ void main() {
     expect(b.stored.single, gift);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a holder that was started again is read from, not taken for gone', () async {
+    await meet();
+    Future<int?> read() async =>
+        (await a.node.readRange(pubOf(b), _sha(film), 0, 100))?.bytes.length;
+    expect(await read(), 100);
+    // The same station, a new program: it knows nothing of the kept link.
+    final id = b.id;
+    b.stop();
+    b = _Host(id, CompositeFileSource([held]));
+    await b.start(direct: false);
+    b.t.addInterface(wires[2]);
+    wires[3].far = (raw) => b.hear(raw, 'hub');
+    await Future<void>.delayed(const Duration(milliseconds: 3200));
+    final sw = Stopwatch()..start();
+    expect(await read(), 100);
+    expect(sw.elapsed, lessThan(const Duration(seconds: 9)));
+    expect(await read(), 100, reason: 'and the new link is kept');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a wrong piece is refused, and what may not be served is not', () async {
     await meet();
     final bad = _hashes(film, 1 << 18)..[0] ^= 1;
