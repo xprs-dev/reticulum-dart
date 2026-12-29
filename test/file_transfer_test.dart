@@ -288,4 +288,32 @@ void main() {
       expect(await store.load(h), isNull);
     });
   });
+
+  test('a file somebody waits for: its path is asked for before the others', () async {
+    final was = FileTransferNode.linkWithin;
+    FileTransferNode.linkWithin = const Duration(milliseconds: 30);
+    addTearDown(() => FileTransferNode.linkWithin = was);
+    final now = <String>[], some = <String>[];
+    String hex(Uint8List b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    final peer = await RnsIdentity.generate();
+    final node = FileTransferNode(
+      identity: await RnsIdentity.generate(),
+      source: MemoryFileSource(),
+      send: (_) {},
+      hasPathForDest: (_) => false,
+      nextHopForDest: (_) => null,
+      awaitPathForDest: (_, _) async => false,
+      requestPath: (h) => some.add(hex(h)),
+      requestPathNow: (h) => now.add(hex(h)),
+    );
+    final files = hex(RnsDestination.hash(peer, kFilesApp, kFilesAspects));
+    expect(await node.readRange(peer, Uint8List(32), 0, 100), isNull);
+    expect(now.toSet(), {files});
+    expect(some, isEmpty);
+    // What is asked for in advance waits its turn.
+    now.clear();
+    node.requestPeerPaths(peer);
+    expect(some, contains(files));
+    expect(now, isEmpty);
+  });
 }

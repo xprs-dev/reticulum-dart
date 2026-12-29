@@ -301,6 +301,13 @@ class FileTransferNode {
   /// answers on our direct link, so the DHT/file links below become routable.
   final void Function(Uint8List destHash)? requestPath;
 
+  /// The same for a file somebody waits for, before those asked for in advance
+  /// (RnsTransport.requestPath, force). Without it: [requestPath]. A program
+  /// that was just started has a full line of the others: the path of a file's
+  /// only source was asked for too late or never, its link went out without one
+  /// and was given up after 15 s (2026-12-29).
+  final void Function(Uint8List destHash)? requestPathNow;
+
   /// The route to [destHash] did not carry a link: the host forgets it and
   /// asks for another (RnsTransport.pathFailed). Without this a wrong route
   /// stayed: a phone took a seeder for a neighbour on its LAN and tried
@@ -340,6 +347,7 @@ class FileTransferNode {
     this.hasPathForDest,
     this.awaitPathForDest,
     this.requestPath,
+    this.requestPathNow,
     this.pathFailed,
     this.onLinkOpened,
     this.nextHopMtuForDest,
@@ -403,7 +411,7 @@ class FileTransferNode {
           nextHopFor: nextHopFor,
           nextHopForDest: nextHopForDest,
           hasPathForDest: hasPathForDest,
-          requestPath: requestPath,
+          requestPath: requestPathNow ?? requestPath,
           awaitPathForDest: awaitPathForDest,
           // A path PULL to a provider we resolved via the DHT (whose announce we
           // never heard) must cross to the hub it's attached to and back. 3s is
