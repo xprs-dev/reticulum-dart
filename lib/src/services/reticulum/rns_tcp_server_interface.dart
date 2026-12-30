@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'rns_hdlc.dart';
 import 'rns_packet.dart' show kRnsLinkMtuMax;
+import 'rns_socket_writer_io.dart';
 import 'rns_transport.dart';
 
 /// One accepted client connection, exposed as an interface to the transport.
@@ -37,13 +38,17 @@ class _RnsTcpServerConn implements RnsInterface {
   final Socket socket;
   final RnsHdlcDeframer _deframer = RnsHdlcDeframer();
 
-  _RnsTcpServerConn(this.label, this.socket, {this.speedRank = 2});
+  final RnsSocketWriter _out;
+
+  _RnsTcpServerConn(this.label, this.socket,
+      {this.speedRank = 2,
+      required Duration stallAfter,
+      required void Function(String why) onStalled})
+      : _out = RnsSocketWriter(socket, quiet: stallAfter, onStalled: onStalled);
 
   @override
   void send(Uint8List packetRaw) {
-    try {
-      socket.add(hdlcFrame(packetRaw));
-    } catch (_) {}
+    _out.add(hdlcFrame(packetRaw));
   }
 }
 
@@ -79,6 +84,9 @@ class RnsTcpServerInterface {
   final int connSpeedRank;
   final String labelPrefix;
 
+  /// A client that takes nothing for this long while bytes wait is dropped.
+  final Duration stallAfter;
+
   ServerSocket? _server;
   final List<_RnsTcpServerConn> _conns = [];
   int _seq = 0;
@@ -94,6 +102,7 @@ class RnsTcpServerInterface {
     this.labelPrefix = 'tcps',
     this.onConnect,
     this.onPlainText,
+    this.stallAfter = RnsSocketWriter.stallAfter,
   });
 
   int get connectionCount => _conns.length;
@@ -158,7 +167,12 @@ class RnsTcpServerInterface {
     Timer? undecided;
 
     void attachRns() {
-      final c = _RnsTcpServerConn(label, socket, speedRank: connSpeedRank);
+      late final _RnsTcpServerConn c;
+      c = _RnsTcpServerConn(label, socket,
+          speedRank: connSpeedRank, stallAfter: stallAfter, onStalled: (why) {
+        log?.call('client $label does not read ($why), dropped');
+        _drop(c);
+      });
       conn = c;
       _conns.add(c);
       transport
@@ -250,6 +264,7 @@ class RnsTcpServerInterface {
   void _drop(_RnsTcpServerConn conn) {
     if (!_conns.remove(conn)) return;
     transport.removeInterface(conn);
+    conn._out.stop();
     try {
       conn.socket.destroy();
     } catch (_) {}

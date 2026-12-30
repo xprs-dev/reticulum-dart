@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import 'rns_hdlc.dart';
 import 'rns_packet.dart' show kRnsLinkMtuMax;
+import 'rns_socket_writer_io.dart';
 import 'rns_transport.dart';
 
 class RnsTcpInterface implements RnsInterface {
@@ -46,7 +47,11 @@ class RnsTcpInterface implements RnsInterface {
   /// dead uplink down and reconnect (e.g. after the device's network changes).
   final void Function()? onDisconnect;
 
+  /// A hub that takes nothing for this long while bytes wait is given up.
+  final Duration stallAfter;
+
   Socket? _socket;
+  RnsSocketWriter? _out;
   final RnsHdlcDeframer _deframer = RnsHdlcDeframer();
   bool _connected = false;
   bool _notifiedDown = false;
@@ -59,6 +64,7 @@ class RnsTcpInterface implements RnsInterface {
     this.onDisconnect,
     this.speedRank = 2,
     this.uplink = false,
+    this.stallAfter = RnsSocketWriter.stallAfter,
     String? label,
   }) : label = label ?? '$host:$port';
 
@@ -69,6 +75,14 @@ class RnsTcpInterface implements RnsInterface {
     s.setOption(SocketOption.tcpNoDelay, true);
     _enableKeepalive(s);
     _socket = s;
+    _out = RnsSocketWriter(s, quiet: stallAfter, onStalled: (why) {
+      log?.call('$host:$port does not read ($why), dropped');
+      _connected = false;
+      s.destroy();
+      _notifyDown();
+    });
+    // A failed write is heard here; the read side says that the link is down.
+    s.done.then((_) {}, onError: (Object _) {});
     _connected = true;
     log?.call('TCP connected to $host:$port');
     s.listen(
@@ -128,11 +142,11 @@ class RnsTcpInterface implements RnsInterface {
 
   /// Send one RNS packet (raw, already-packed bytes), HDLC-framed.
   void sendPacket(Uint8List packetRaw) {
-    final s = _socket;
-    if (s == null || !_connected) {
+    final out = _out;
+    if (out == null || !_connected) {
       throw StateError('TCP interface not connected');
     }
-    s.add(hdlcFrame(packetRaw));
+    out.add(hdlcFrame(packetRaw));
   }
 
   /// [RnsInterface] entry point — same as [sendPacket].
@@ -141,10 +155,11 @@ class RnsTcpInterface implements RnsInterface {
 
   Future<void> close() async {
     _connected = false;
-    try {
-      await _socket?.flush();
-      await _socket?.close();
-    } catch (_) {}
+    // What waits is given a moment to leave; a peer that does not read must
+    // not hold the close.
+    await _out?.drained.timeout(const Duration(seconds: 2), onTimeout: () {});
+    _out?.stop();
+    _out = null;
     _socket?.destroy();
     _socket = null;
   }
