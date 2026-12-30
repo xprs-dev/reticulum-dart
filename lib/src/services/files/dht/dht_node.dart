@@ -108,9 +108,22 @@ class DhtNode {
   /// opposed to records we published about our own content.
   int replicasStored = 0;
 
-  /// Whether this node keeps records for others now; null is always. A phone
-  /// on battery says no: the asker stores with the next node.
-  bool Function()? keepsForOthers;
+  /// Whether this node takes part in the directory now; null is always. A
+  /// phone on battery says no: it keeps nothing for others, publishes to
+  /// nobody (its own records stay here, for whoever asks it as a holder, and
+  /// go out with the owner's next republish) and, in the file node, answers
+  /// no caller. Every one of those is a link handshake.
+  bool Function()? takesPart;
+  bool get _takesPart => takesPart?.call() ?? true;
+
+  /// Whether [resolve] may ask around (the anchors, the walk) now; null
+  /// follows [takesPart]. The holders a caller names are asked either way.
+  bool Function()? asksAround;
+
+  /// Publishes kept here, and lookups that asked no more than the named
+  /// holders, while this node did not take part.
+  int publishesKept = 0;
+  int lookupsSpared = 0;
 
   /// How many provider records we have dropped because a fetch from that provider
   /// failed (dead-holder pruning) — the counterpart to contact eviction.
@@ -151,7 +164,7 @@ class DhtNode {
         final r = req.records.first;
         // Anti-abuse: refuse over-cap STOREs BEFORE the signature verify so a
         // flood can't burn CPU/memory once we're full.
-        if (!(keepsForOthers?.call() ?? true) || !_admitStore(r)) {
+        if (!_takesPart || !_admitStore(r)) {
           storesRejected++;
           return DhtMessage.storeOk(myPub, false);
         }
@@ -194,6 +207,10 @@ class DhtNode {
   /// Publish a signed provider record at the nodes closest to its file key.
   /// Returns how many peers CONFIRMED storing it (plus self).
   Future<int> publish(ProviderRecord r) async {
+    if (!_takesPart) {
+      publishesKept++;
+      return await _accept(r) ? 1 : 0;
+    }
     final closestNodes = await iterativeFindNode(r.fileKey);
     // Also STORE to the persistence anchors (always-on holders), deduped against
     // the k-closest — records survive churn of the ephemeral closest set, and a
@@ -273,8 +290,11 @@ class DhtNode {
         if (!dhtIdEquals(DhtContact.ofIdentity(h).id, myId))
           DhtContact.ofIdentity(h),
     ];
-    anchorContacts.addAll(
-        _anchorsExcluding({for (final c in anchorContacts) c.idHex}));
+    final around = asksAround?.call() ?? _takesPart;
+    if (around) {
+      anchorContacts.addAll(
+          _anchorsExcluding({for (final c in anchorContacts) c.idHex}));
+    }
     if (anchorContacts.isNotEmpty) {
       await Future.wait(anchorContacts.map((c) async {
         final resp = await sendRpc(c, DhtMessage.findValue(myPub, sha256));
@@ -294,6 +314,11 @@ class DhtNode {
         return found.values.toList()
           ..sort((a, b) => a.capacity.compareTo(b.capacity));
       }
+    }
+    if (!around) {
+      lookupsSpared++;
+      return found.values.toList()
+        ..sort((a, b) => a.capacity.compareTo(b.capacity));
     }
     await _iterate(
       target,

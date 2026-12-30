@@ -117,5 +117,50 @@ void main() {
       expect(b.dht!.storedKeys, 0,
           reason: 'with no path to the dht dest the STORE must not reach the peer');
     }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('a phone on battery answers no caller, and publishes to nobody',
+        () async {
+      final (a, b) = await pair(['chat'], ['chat']);
+      b.dht!.takesPart = () => false;
+      final rec = await ProviderRecord.create(
+          providerIdentity: a.identity, sha256: _sha32(33));
+      await a.dht!.publish(rec);
+      expect(b.callersRefused, greaterThan(0));
+      expect(b.dht!.storedKeys, 0);
+
+      // On the charger again: the same caller is answered.
+      b.dht!.takesPart = () => true;
+      await a.dht!.publish(rec);
+      expect(b.dht!.storedKeys, 1);
+
+      // The other direction: A rests, keeps its own record and calls nobody.
+      a.dht!.takesPart = () => false;
+      final before = b.dht!.storedKeys;
+      await a.dht!.publish(await ProviderRecord.create(
+          providerIdentity: a.identity, sha256: _sha32(34)));
+      expect(a.dht!.publishesKept, 1);
+      expect(b.dht!.storedKeys, before);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('a holder on battery is asked itself, once it said it has the file',
+        () async {
+      final (a, b) = await pair(['chat'], ['chat']);
+      // B shares a file on battery; its record stays with it.
+      b.dht!.takesPart = () => false;
+      await b.dht!.publish(await ProviderRecord.create(
+          providerIdentity: b.identity, sha256: _sha32(44)));
+      // A is on battery too, nobody looking: it asks B and nobody else.
+      a.dht!.takesPart = () => false;
+      final holder = RnsIdentity.fromPublicKey(b.identity.getPublicKey());
+
+      expect(await a.dht!.resolve(_sha32(44)), isEmpty,
+          reason: 'no holder named: nobody is asked');
+      expect(a.dht!.lookupsSpared, 1);
+      expect(b.callersRefused, 0);
+
+      b.expectCallers();
+      final found = await a.dht!.resolve(_sha32(44), holders: [holder]);
+      expect(found, hasLength(1));
+    }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }

@@ -120,6 +120,14 @@ both maps — fits any request a node relays for others.
 
 `Nip49` (`lib/src/util/nostr_nip49.dart`): `seal`, `open` with a list of passwords to try, `spend`. scrypt and XChaCha20-Poly1305, checked against the example of the NIP. Slow and 64 MB by design: call it off the isolate that serves people.
 
+## Not doing it again, and resting (2026-12-27)
+
+- **`LxmfRouter.onProved`** (`services/reticulum/lxmf/lxmf_router.dart`): the
+  recipient proved a message that left as one packet. Stop sending it again.
+- **`DhtNode.takesPart` / `asksAround`, `FileTransferNode.expectCallers`**: a
+  node that rests from the file directory, and the door it still opens for
+  somebody it told to come.
+
 ## Direct lanes (2026-12-27)
 
 `lib/src/services/reticulum/direct_lanes.dart`: two devices that meet through
