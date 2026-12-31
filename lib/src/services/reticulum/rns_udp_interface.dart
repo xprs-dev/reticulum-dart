@@ -19,6 +19,8 @@ class RnsUdpInterface implements RnsInterface {
   @override
   bool get quiet => false;
   @override
+  bool get client => false;
+  @override
   bool get uplink => false;
   @override
   bool get announceOnly => false;

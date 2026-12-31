@@ -63,6 +63,8 @@ void main() {
 }
 
 class _Iface implements RnsInterface {
+  @override
+  bool get client => false;
   _Iface(this.label, {this.uplink = false, this.quiet = false});
   @override
   final String label;

@@ -11,6 +11,8 @@ import 'package:reticulum/reticulum.dart';
 
 class _FakeIface implements RnsInterface {
   @override
+  bool get client => false;
+  @override
   bool get quiet => false;
   _FakeIface(this.label);
   final List<Uint8List> sent = [];

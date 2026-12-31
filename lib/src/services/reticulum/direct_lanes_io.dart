@@ -49,6 +49,8 @@ class _Lane implements RnsInterface {
   // Two devices and a file between them: no announces of others.
   @override
   bool get quiet => true;
+  @override
+  bool get client => false;
 
   @override
   void send(Uint8List packetRaw) {

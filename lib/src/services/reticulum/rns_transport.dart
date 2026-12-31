@@ -73,6 +73,11 @@ abstract class RnsInterface {
   /// the node's own announces only while it is asking for a path
   /// ([RnsTransport.quietAnnounceWindow]). Default false.
   bool get quiet => false;
+
+  /// True for one client's connection to a hub this node runs. What it has
+  /// itself it announced here, so a question for somebody unknown is asked on
+  /// to it only when it passes on for others ([RnsTransport._relays]).
+  bool get client => false;
 }
 
 /// Where we last heard an identity, and how confident we still are about it.
@@ -1292,6 +1297,19 @@ class RnsTransport implements RnsInterfaceRegistry {
       _selfEchoDropped++;
       return null;
     }
+    // It passes on for others: a relayed announce, or a question under its own
+    // transport id.
+    if (p.packetType == RnsPacketType.announce
+        ? p.headerType == RnsHeaderType.header2
+        : p.destType == RnsDestType.plain &&
+            p.data.length >= 48 &&
+            _eq(p.destHash, _pathRequestDest) &&
+            p.data.sublist(16, 32).any((b) => b != 0)) {
+      if (!_relays.contains(viaArg) && (_ifaceByLabel(viaArg)?.client ?? false)) {
+        if (_relays.length > 1024) _relays.clear();
+        _relays.add(viaArg);
+      }
+    }
     // Dedup by packet hash (RNS uses the same hashable-part scheme).
     final ph = _hex(p.packetHash());
     if (_seenPackets.contains(ph)) {
@@ -1377,7 +1395,7 @@ class RnsTransport implements RnsInterfaceRegistry {
         // stopped at the first node that had not heard the destination
         // (bench 2026-12-08: a reader behind archiver T could not reach the
         // phone holding a file, a client of archiver S, T's own hub).
-        _discoverFor(wanted, viaArg);
+        _discoverFor(wanted, viaArg, p.data.length >= 48 ? Uint8List.sublistView(p.data, 32, 48) : null);
         return null;
       }
       remember();
@@ -1799,19 +1817,40 @@ class RnsTransport implements RnsInterfaceRegistry {
   /// least gap between two asks on for one destination.
   static const int _discoverWaitMs = 30000;
   static const int _discoverGapMs = 20000;
-  static const int _maxDiscoveries = 512;
+  static const int _maxDiscoveries = 4096;
 
   /// How many path requests this node asked on for others.
   int get pathDiscoveries => _pathDiscoveries;
   int _pathDiscoveries = 0;
 
+  /// Connections something came in on that was passed on for others.
+  final Set<String> _relays = {};
+
+  /// The questions asked on or heard already, by destination and mark: the mark
+  /// stays the asker's all the way, so a question that comes round again is
+  /// known.
+  final Set<String> _askTags = {};
+
+  /// Questions not asked on, for status.
+  int get pathAsksSpared => _asksSpared;
+  int _asksSpared = 0;
+
+  /// WHO IS ASKED. Every question used to go to every interface with a new
+  /// mark, and 512 destinations were remembered for the pause: past that three
+  /// nodes of one home asked each other the questions of the public hubs in
+  /// circles, 9,000 packets a minute, and a hub sent each one to all its phones
+  /// (measured 2026-12-31). Now:
+  ///   - what a shared hub asks is asked on only to clients that pass on for
+  ///     others: the hubs ask each other, and the LAN hears its own announces;
+  ///   - a client that passes on nothing is not asked: what it has, it announced.
+  ///
   /// [wanted] was asked for on [via] and this node knows no path to it: ask
   /// on every other interface that carries data (never back where it came
   /// from, never onto an edge radio or a quiet client), at most once per [_discoverGapMs] per
   /// destination, and keep the asker to answer when the path arrives
   /// ([_answerWaiters]). A transport node only, as a leaf does no
   /// transport work for others.
-  void _discoverFor(Uint8List wanted, String via) {
+  void _discoverFor(Uint8List wanted, String via, [Uint8List? mark]) {
     final myId = transportId;
     if (myId == null || _passive) return;
     if (edgeBridge && !edgeQuiet) return;
@@ -1823,6 +1862,15 @@ class RnsTransport implements RnsInterfaceRegistry {
     while (_pathWaiters.length > _maxDiscoveries) {
       _pathWaiters.remove(_pathWaiters.keys.first);
     }
+    if (mark != null) {
+      if (!_askTags.add('$key|${_hex(mark)}')) {
+        _asksSpared++;
+        return;
+      }
+      while (_askTags.length > _maxDiscoveries) {
+        _askTags.remove(_askTags.first);
+      }
+    }
     final last = _discoveredAt[key];
     if (last != null && nowMs - last < _discoverGapMs) return;
     _discoveredAt.remove(key);
@@ -1831,15 +1879,23 @@ class RnsTransport implements RnsInterfaceRegistry {
       _discoveredAt.remove(_discoveredAt.keys.first);
     }
     var sent = 0;
+    final fromHub = _ifaceByLabel(via)?.uplink ?? false;
     for (final iface in _interfaces) {
+      final relay = iface.client && _relays.contains(iface.label);
+      if ((iface.client || fromHub) && !relay) {
+        _asksSpared++;
+        continue;
+      }
       // A quiet client (a browser through a gateway) gets only what it
       // asked for: a request of somebody else's is not that.
       if (iface.label == via || iface.edge || iface.announceOnly || iface.quiet) {
         continue;
       }
-      final tag = Uint8List(16);
-      for (var i = 0; i < 16; i++) {
-        tag[i] = _rng.nextInt(256);
+      final tag = mark ?? Uint8List(16);
+      if (mark == null) {
+        for (var i = 0; i < 16; i++) {
+          tag[i] = _rng.nextInt(256);
+        }
       }
       final data = BytesBuilder()
         ..add(wanted)

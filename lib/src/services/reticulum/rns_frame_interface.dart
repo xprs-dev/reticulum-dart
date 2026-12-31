@@ -19,6 +19,8 @@ class RnsFrameInterface implements RnsInterface {
   @override
   final bool quiet;
   @override
+  bool get client => false;
+  @override
   final bool uplink;
   @override
   final int speedRank;

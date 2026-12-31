@@ -11,6 +11,8 @@ final _t = Stopwatch()..start();
 const verbose = bool.fromEnvironment('V');
 
 class _Wire implements RnsInterface {
+  @override
+  bool get client => false;
   _Wire(this.label);
   @override
   final String label;

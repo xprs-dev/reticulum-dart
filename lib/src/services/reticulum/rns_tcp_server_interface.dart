@@ -22,6 +22,8 @@ class _RnsTcpServerConn implements RnsInterface {
   @override
   bool get quiet => false;
   @override
+  bool get client => true;
+  @override
   bool get uplink => false;
   @override
   bool get announceOnly => false;

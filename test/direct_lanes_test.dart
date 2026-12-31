@@ -10,6 +10,8 @@ import 'package:test/test.dart';
 
 /// A wire between two transports: what one sends the other hears.
 class _Wire implements RnsInterface {
+  @override
+  bool get client => false;
   _Wire(this.label);
   @override
   final String label;

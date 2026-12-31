@@ -271,6 +271,7 @@ class RnsTransportClient implements RnsInterfaceRegistry {
       iface.announceOnly,
       iface.uplink,
       iface.quiet,
+      iface.client,
       _port?.sendPort, // whose it is: what goes out on it goes there
     ]);
   }
@@ -444,8 +445,11 @@ class _PathWaiter {
 class _ExtIface implements RnsInterface {
   @override
   final bool quiet;
+  @override
+  final bool client;
   _ExtIface({
     this.quiet = false,
+    this.client = false,
     required this.label,
     required this.speedRank,
     required this.hardwareMtu,
@@ -599,8 +603,9 @@ Future<void> _engineBody(SendPort toMain) async {
             announceOnly: msg[5] as bool,
             uplink: msg.length > 6 && msg[6] as bool,
             quiet: msg.length > 7 && msg[7] as bool,
-            toMain: msg.length > 8 && msg[8] is SendPort
-                ? msg[8] as SendPort
+            client: msg.length > 8 && msg[8] as bool,
+            toMain: msg.length > 9 && msg[9] is SendPort
+                ? msg[9] as SendPort
                 : toMain,
           );
           ifaces[iface.label] = iface;
