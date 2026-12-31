@@ -256,6 +256,10 @@ class LxmfRouter {
 
   final Map<String, Set<String>> _mailboxKeys = {}; // recipientHex -> contentKeys
 
+  /// Keeps [m] for its recipient to pull, without an attempt to deliver it:
+  /// the caller knows that nobody answers there now.
+  void hold(LxmfMessage m) => _storeForRelay(m);
+
   void _storeForRelay(LxmfMessage m) {
     final k = _hex(m.destinationHash);
     final box = _mailbox[k] ??= [];

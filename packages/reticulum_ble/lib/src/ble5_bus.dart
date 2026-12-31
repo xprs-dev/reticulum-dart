@@ -265,6 +265,7 @@ class Ble5Bus {
       final subtype = (event['subtype'] as int?) ?? -1;
       final h = _handlers[subtype];
       if (h == null) return;
+      onEvent?.call(subtype);
       final raw = event['data'];
       final data = raw is Uint8List
           ? raw
@@ -336,6 +337,10 @@ class Ble5Bus {
       return const {};
     }
   }
+
+  /// Told the subtype of a heard frame before it is handled, so that whoever
+  /// measures the main isolate can say what the time went to.
+  void Function(int subtype)? onEvent;
 
   Future<void> removeFrame(String key) async {
     try {
