@@ -74,6 +74,10 @@ class ServeQuota {
   /// while serving is allowed at all.
   bool Function(Uint8List sha)? onPurpose;
 
+  /// What the owner decided about this file whatever the switch and the budgets
+  /// say: they let somebody have it. Null for one nobody decided about.
+  bool? Function(Uint8List sha, int bytes)? decided;
+
   Requester _levelOf(String requester) =>
       trustOf?.call(requester) ?? Requester.stranger;
 
@@ -105,6 +109,7 @@ class ServeQuota {
     // was never meant to mean "don't answer my own other phone".
     if (_levelOf(requester) == Requester.trusted) return true;
 
+    if (decided?.call(sha, bytes) case final d?) return d;
     if (!servingAllowed) return false;
     if (onPurpose?.call(sha) ?? false) return true;
     if (_strangerToday + bytes > strangerDailyBudgetBytes) return false;

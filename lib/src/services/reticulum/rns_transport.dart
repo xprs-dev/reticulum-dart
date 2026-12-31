@@ -1691,6 +1691,14 @@ class RnsTransport implements RnsInterfaceRegistry {
     if (myId == null || _passive) return;
     final e = _paths[_hex(wanted)];
     if (e == null) return;
+    // It was a client here and its connection has closed: that is no way to it
+    // any more. Asked on instead ([_discoverFor]), and answered when it is
+    // back. A phone that was woken for a file came back on a new connection
+    // while the links to it were sent down the old one (2026-12-31).
+    if (_ifaceByLabel(e.via) == null) {
+      _paths.remove(_hex(wanted));
+      return;
+    }
     final data = e.announceData;
     if (data == null) return;
     if (e.via == via) return;

@@ -202,6 +202,40 @@ void main() {
     expect(up.sent, isEmpty);
     expect(leaf.pathDiscoveries, 0);
   });
+
+  test('a client whose connection closed is asked for again, and the answer '
+      'goes to who waits', () async {
+    final hub = Uint8List(16)..[0] = 0xAB;
+    final phone = _FakeIface('lanhub#1'), asker = _FakeIface('lanhub#2');
+    final t = RnsTransport(transportId: hub)
+      ..addInterface(phone)
+      ..addInterface(asker);
+    // Announces of programs nobody here knows are rationed, ours are not.
+    t.priorityAnnounceNames.add(RnsDestination.nameHash('xprs', const ['files'])
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join());
+    final x = await RnsIdentity.generate();
+    Future<RnsPacket> says() => RnsAnnounceBuilder.build(x, 'xprs', const ['files']);
+    final ann = await says();
+    expect(await t.ingest(ann, 'lanhub#1'), isNotNull);
+    t.removeInterface(phone);
+    asker.sent.clear();
+
+    await t.ingest(RnsPacket.parse(_pathRequest(ann.destHash, Uint8List(16)))!, 'lanhub#2');
+    expect(asker.sent.map((b) => RnsPacket.parse(b)!.packetType),
+        isNot(contains(RnsPacketType.announce)),
+        reason: 'the closed connection is no way to it');
+
+    // It comes back on a new one and says so, a second later as announces are
+    // told apart.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    t.addInterface(_FakeIface('lanhub#3'));
+    asker.sent.clear();
+    expect(await t.ingest(await says(), 'lanhub#3'), isNotNull);
+    expect(t.pathFor(ann.destHash)!.via, 'lanhub#3');
+    expect(asker.sent.map((b) => RnsPacket.parse(b)!.context),
+        contains(RnsContext.pathResponse));
+  });
 }
 
 class _EdgeIface extends _FakeIface {
