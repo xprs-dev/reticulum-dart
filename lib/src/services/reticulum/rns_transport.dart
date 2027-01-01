@@ -485,6 +485,7 @@ class RnsTransport implements RnsInterfaceRegistry {
       _own.remove(_own.first);
     }
     _ownAnnounce[d] = raw;
+    _noteName(raw);
     _paths.remove(d); // a path to ourselves, learned before, is none
     for (final i in _interfaces) {
       if (!i.uplink) {
@@ -617,6 +618,14 @@ class RnsTransport implements RnsInterfaceRegistry {
             iface.send(raw);
             return;
           }
+        }
+      }
+      // The proof of a single packet to us: back where that came from.
+      if (p.packetType == RnsPacketType.proof && p.destType == RnsDestType.single) {
+        final iface = _ifaceByLabel(_proofOfOwn.remove(_hex(p.destHash)) ?? '');
+        if (iface != null && !iface.announceOnly) {
+          iface.send(raw);
+          return;
         }
       }
       // Transport-addressed (HEADER_2) traffic — e.g. a LINKREQUEST to a remote
@@ -1399,6 +1408,11 @@ class RnsTransport implements RnsInterfaceRegistry {
         return null;
       }
       remember();
+      if (p.packetType == RnsPacketType.data &&
+          p.destType == RnsDestType.single &&
+          _own.contains(_hex(p.destHash))) {
+        _noteProof(_proofOfOwn, p, viaArg);
+      }
       // As a transport node, forward link/resource traffic that isn't for us —
       // unless we've dropped to passive (leaf) mode to shed CPU load.
       final fwd = transportId != null && !_passive && _maybeForward(p, viaArg);
@@ -1447,6 +1461,14 @@ class RnsTransport implements RnsInterfaceRegistry {
     // nodes never learn each other's routes (no media fetch, no FEED backfill).
     if (!_paths.containsKey(destKey) &&
         !_isPriorityAnnounce(p) &&
+        // What a client at the other end of a connection says of itself, and
+        // what somebody here asked for, is no flood: both have a limit of their
+        // own ([_takeNearToken]). A client that came back announces all it has
+        // at once, and all but one of it was dropped here (2027-01-01).
+        !(p.hops == 0 &&
+            p.headerType == RnsHeaderType.header1 &&
+            (_ifaceByLabel(viaArg)?.client ?? false)) &&
+        !_pathWaiters.containsKey(destKey) &&
         p.context != RnsContext.pathResponse) {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       if (nowMs - _annWindowStart >= _annBudgetWindowMs) {
@@ -1552,6 +1574,7 @@ class RnsTransport implements RnsInterfaceRegistry {
     // to that interface right now — otherwise a sibling dest whose own (rare,
     // broadcast) announce already landed on the hub would stay stuck there until
     // its next announce, and those are minutes apart / often dropped.
+    if (heardDirect) _noteClient(ann.identity, idHex, viaArg);
     if (!_isAnnounceOnly(viaArg) && heardDirect) {
       final cur = _identityFastVia[idHex];
       if (cur == null || _speedRank(viaArg) > _speedRank(cur.label)) {
@@ -1880,8 +1903,13 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
     var sent = 0;
     final fromHub = _ifaceByLabel(via)?.uplink ?? false;
+    final its = _clientMay[key];
     for (final iface in _interfaces) {
-      final relay = iface.client && _relays.contains(iface.label);
+      // A client is asked when it passes on for others, or when the
+      // destination is its own: known from its identity, though its announce
+      // of this one never came (a lost packet, a restart). Without the second
+      // it could not be found until its next announce (2027-01-01).
+      final relay = iface.client && (_relays.contains(iface.label) || its == iface.label);
       if ((iface.client || fromHub) && !relay) {
         _asksSpared++;
         continue;
@@ -1915,6 +1943,60 @@ class RnsTransport implements RnsInterfaceRegistry {
     }
     if (sent > 0) _pathDiscoveries++;
   }
+
+  // ── What a client of ours may be asked for ──────────────────────────────
+
+  /// The names of this node's own destinations (the ten bytes an announce
+  /// carries): XPRS installs all have the same ones.
+  final Map<String, Uint8List> _ownNames = {};
+  void _noteName(Uint8List raw) {
+    final p = RnsPacket.parse(raw);
+    if (p == null || p.data.length < 74) return;
+    final n = Uint8List.fromList(Uint8List.sublistView(p.data, 64, 74));
+    if (_ownNames.length < 32) _ownNames[_hex(n)] = n;
+  }
+
+  /// Destinations of the clients here, worked out from their identity, and the
+  /// connection each is on. Bounded; the oldest goes.
+  final Map<String, String> _clientMay = {};
+  final Map<String, String> _clientNoted = {};
+  static const int _maxClientMay = 16384;
+  void _noteClient(RnsIdentity who, String idHex, String via) {
+    if (transportId == null || _clientNoted[idHex] == via) return;
+    if (!(_ifaceByLabel(via)?.client ?? false)) return;
+    _clientNoted.remove(idHex);
+    _clientNoted[idHex] = via;
+    if (_clientNoted.length > 2048) _clientNoted.remove(_clientNoted.keys.first);
+    for (final n in _ownNames.values) {
+      final k = _hex(RnsCrypto.truncatedHash(Uint8List.fromList([...n, ...who.hash])));
+      _clientMay.remove(k);
+      _clientMay[k] = via;
+    }
+    while (_clientMay.length > _maxClientMay) {
+      _clientMay.remove(_clientMay.keys.first);
+    }
+  }
+
+  // ── The proof of a single packet finds its way back ─────────────────────
+
+  /// Single packets passed on, and single packets that were ours: the address
+  /// their proof comes to (the first 16 bytes of the packet's hash) and the
+  /// interface they came from, as Reticulum's reverse table. A proof names
+  /// nothing else, so it went to every interface of the node that made it and
+  /// ended at the first station in between: the sender, never told, sent the
+  /// same message five times more (2027-01-01). Bounded; the oldest goes.
+  final Map<String, String> _proofBack = {}, _proofOfOwn = {};
+  static const int _maxProofs = 8192;
+  static void _noteProof(Map<String, String> to, RnsPacket p, String via) {
+    to[_hex(Uint8List.sublistView(p.packetHash(), 0, 16))] = via;
+    while (to.length > _maxProofs) {
+      to.remove(to.keys.first);
+    }
+  }
+
+  /// Proofs sent back the way their packet came, for status.
+  int get proofsReturned => _proofsReturned;
+  int _proofsReturned = 0;
 
   /// A path to [key] was learned: every asker still waiting for it gets the
   /// answer it asked for ([_discoverFor]).
@@ -1951,6 +2033,25 @@ class RnsTransport implements RnsInterfaceRegistry {
       return true;
     }
 
+    if (p.packetType == RnsPacketType.proof && p.destType == RnsDestType.single) {
+      final back = _proofBack.remove(_hex(p.destHash));
+      final out = back == null || back == via ? null : _ifaceByLabel(back);
+      if (out == null) return false;
+      _proofsReturned++;
+      out.send(RnsPacket(
+        destHash: p.destHash,
+        data: p.data,
+        headerType: RnsHeaderType.header1,
+        transportType: RnsTransportType.broadcast,
+        destType: RnsDestType.single,
+        packetType: RnsPacketType.proof,
+        context: p.context,
+        contextFlag: p.contextFlag,
+        hops: p.hops + 1,
+      ).pack());
+      return true;
+    }
+
     // 2) A transport-addressed packet whose next hop is us.
     if (p.headerType == RnsHeaderType.header2 &&
         p.transportId != null &&
@@ -1970,6 +2071,9 @@ class RnsTransport implements RnsInterfaceRegistry {
           _linkTable[_hex(RnsLink.linkIdFromRequest(p))] =
               _LinkRoute(inIface, outIface);
         }
+      }
+      if (p.packetType == RnsPacketType.data && p.destType == RnsDestType.single) {
+        _noteProof(_proofBack, p, via);
       }
       outIface.send(_forwardToward(p, path).pack());
       return true;

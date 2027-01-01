@@ -116,6 +116,75 @@ void main() {
         isNotEmpty);
   });
 
+  test('a client is asked for a destination of its own, though its announce of it was lost', () async {
+    final me = await RnsIdentity.generate(), him = await RnsIdentity.generate();
+    final clients = [for (var i = 0; i < 70; i++) _Iface('c$i', client: true)];
+    final t = RnsTransport(transportId: _id(1));
+    clients.forEach(t.addInterface);
+    for (final a in const ['chat', 'files']) {
+      final ann = await RnsAnnounceBuilder.build(me, 'xprs', [a]);
+      t.sendAnnounce(ann.pack(), ann.destHash);
+    }
+    // Of the client only one of its two destinations was ever heard.
+    final heard = await RnsAnnounceBuilder.build(him, 'xprs', const ['chat']);
+    await t.ingest(RnsPacket.parse(heard.pack())!, 'c7');
+    for (final c in clients) {
+      c.sent.clear();
+    }
+    final files = RnsDestination.hash(him, 'xprs', const ['files']);
+    await t.ingest(_question(files), 'c0');
+    expect(clients[7].sent, hasLength(1));
+    expect(clients.expand((c) => c.sent), hasLength(1), reason: 'nobody else is asked');
+    // It answers, and so does the hub.
+    final ann = await RnsAnnounceBuilder.build(him, 'xprs', const ['files']);
+    await t.ingest(RnsPacket.parse(ann.pack())!, 'c7');
+    expect(t.hasPath(files), isTrue);
+    expect(
+        clients[0].sent.map((r) => RnsPacket.parse(r)!).where((p) => p.context == RnsContext.pathResponse),
+        hasLength(1));
+  });
+
+  test('the proof of a single packet goes back the way the packet came, and nowhere else', () async {
+    // a -> H -> b, with others at H.
+    final id = await RnsIdentity.generate();
+    final h = RnsTransport(transportId: _id(1)), b = RnsTransport();
+    final toA = _Iface('a', client: true), toB = _Iface('b', client: true), more = _Iface('c', client: true);
+    h
+      ..addInterface(toA)
+      ..addInterface(toB)
+      ..addInterface(more);
+    final bHub = _Iface('hub', uplink: true), bLan = _Iface('lan');
+    b
+      ..addInterface(bHub)
+      ..addInterface(bLan);
+    final ann = await RnsAnnounceBuilder.build(id, 'xprs', const ['chat']);
+    b.sendAnnounce(ann.pack(), ann.destHash);
+    await h.ingest(RnsPacket.parse(ann.pack())!, 'b');
+    for (final i in [toA, toB, more, bHub, bLan]) {
+      i.sent.clear();
+    }
+    final sent = RnsPacket(
+        destHash: ann.destHash,
+        data: Uint8List(40),
+        headerType: RnsHeaderType.header2,
+        transportType: RnsTransportType.transport,
+        transportId: _id(1),
+        destType: RnsDestType.single,
+        packetType: RnsPacketType.data,
+        context: RnsContext.none);
+    await h.ingest(RnsPacket.parse(sent.pack())!, 'a');
+    final there = RnsPacket.parse(toB.sent.single)!;
+    await b.ingest(there, 'hub');
+    b.sendLinkAware((await lxmfSinglePacketProof(id, there)).pack());
+    expect(bLan.sent, isEmpty);
+    await h.ingest(RnsPacket.parse(bHub.sent.single)!, 'b');
+    final proof = RnsPacket.parse(toA.sent.single)!;
+    expect(proof.packetType, RnsPacketType.proof);
+    expect(proof.destHash, sent.packetHash().sublist(0, 16), reason: 'the sender waits for it under this');
+    expect(more.sent, isEmpty);
+    expect(h.proofsReturned, 1);
+  });
+
   test('three stations of one home on the same two hubs: a question ends', () async {
     final q = Queue<Future<void> Function()>();
     var packets = 0;
