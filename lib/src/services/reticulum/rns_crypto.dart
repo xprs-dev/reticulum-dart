@@ -289,6 +289,45 @@ class RnsCrypto {
     );
     return out is Uint8List ? out : null;
   }
+
+  /// Keys being worked out, so that two callers wait for one multiplication.
+  static final Map<String, Future<bool>> _priming = {};
+
+  /// Have the long-term secret between our scalar [d] and [pub] (x-only) in
+  /// this isolate's cache ([XprsCrypto.hasShared]), worked out on the crypto
+  /// worker when it is not there yet. Whoever seals or opens with it right
+  /// after pays symmetric work only. The multiplication is 33 to 85 ms on a
+  /// phone, and a round of questions to twelve archives did it once for each.
+  ///
+  /// False when it is not there: an unusable key, no worker (the web: the
+  /// caller works it out inline as before), or, with [shed], a worker too
+  /// busy for strangers.
+  static Future<bool> xprsPrime(BigInt d, Uint8List pub, {bool shed = false}) {
+    if (XprsCrypto.hasShared(d, pub)) return Future.value(true);
+    if (_onWeb || pub.length != 32) return Future.value(false);
+    // Whose scalar too: a device and its person may ask the same peer at once.
+    final k = '${d.hashCode}|'
+        '${pub.map((v) => v.toRadixString(16).padLeft(2, '0')).join()}';
+    return _priming[k] ??= () async {
+      try {
+        final hex = d.toRadixString(16).padLeft(64, '0');
+        final key = await _CryptoWorker.instance.request(
+          _CryptoOp.xprsShared,
+          a: Uint8List.fromList([
+            for (var i = 0; i < 64; i += 2)
+              int.parse(hex.substring(i, i + 2), radix: 16)
+          ]),
+          b: pub,
+          shedUnderLoad: shed,
+        );
+        if (key is! Uint8List) return false;
+        XprsCrypto.primeShared(d, pub, key);
+        return true;
+      } finally {
+        _priming.remove(k);
+      }
+    }();
+  }
 }
 
 /// Compiled for a browser (no isolates there).
@@ -304,6 +343,7 @@ enum _CryptoOp {
   edGen,
   xprsVerify,
   xprsSign,
+  xprsShared,
 }
 
 /// One long-lived crypto isolate for every hot Curve25519 operation. Pure-Dart
@@ -500,6 +540,12 @@ Future<void> _cryptoWorkerMain(SendPort toMain) async {
             d = (d << 8) | BigInt.from(byte);
           }
           out = XprsCrypto.sign(b!, d);
+        case _CryptoOp.xprsShared:
+          var d = BigInt.zero;
+          for (final byte in a) {
+            d = (d << 8) | BigInt.from(byte);
+          }
+          out = XprsCrypto.ecdhShared(d, b!);
         case _CryptoOp.edGen:
           final kp =
               a.isEmpty ? await ed.newKeyPair() : await ed.newKeyPairFromSeed(a);

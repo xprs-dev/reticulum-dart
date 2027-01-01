@@ -135,3 +135,11 @@ a hub get a private pipe (WebRTC data channel, our copy of `webrtc_dart` in
 `third_party/`, see its CHANGES.md). It is an `RnsInterface` of speed 4; the
 host adds it to its transport on `onUp` and removes it on `onDown`.
 `test/direct_lanes_test.dart` shows the whole wiring in one page.
+
+## Crypto off the thread that draws
+
+- **`RnsCrypto.xprsPrime(d, pub)`** (`rns_crypto.dart`): the long-term secret
+  between our key and a peer, worked out once on the crypto worker and put in the
+  cache of `XprsCrypto`. Await it before `npdEncode`, `npdDecode`, `encryptFor` or
+  `decryptFrom`. Two callers for one peer wait for one multiplication; `shed: true`
+  gives way for strangers when the worker is busy.
