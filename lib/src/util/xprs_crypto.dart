@@ -16,6 +16,7 @@
  * only XPRS clients verify it. Math mirrors lib/util/nostr_crypto.dart.
  */
 
+import 'diag_ops.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -104,7 +105,9 @@ class XprsCrypto {
   /// intermediate value is reproducible. Leave it null everywhere else -- aux
   /// only has to be unpredictable, and predictable aux with a real key is a
   /// nonce-reuse footgun.
-  static Uint8List sign(Uint8List m, BigInt d, {Uint8List? auxOverride}) {
+  static Uint8List sign(Uint8List m, BigInt d, {Uint8List? auxOverride}) =>
+      DiagOps.time('sign', () => _diagsign(m, d, auxOverride: auxOverride));
+  static Uint8List _diagsign(Uint8List m, BigInt d, {Uint8List? auxOverride}) {
     final n = _curve.n;
     final g = _curve.G;
     // x-only key: use d' so that d'·G has even y (BIP-340 convention).
@@ -143,7 +146,9 @@ class XprsCrypto {
   /// the worked example, and for a station that signs on behalf of a
   /// signer-less test; a real signer is the extension. [aux] is BIP-340's
   /// auxiliary randomness (32 bytes; fresh unless a test fixes it).
-  static Uint8List bip340Sign(Uint8List m, BigInt d, {Uint8List? aux}) {
+  static Uint8List bip340Sign(Uint8List m, BigInt d, {Uint8List? aux}) =>
+      DiagOps.time('bip340Sign', () => _diagbip340Sign(m, d, aux: aux));
+  static Uint8List _diagbip340Sign(Uint8List m, BigInt d, {Uint8List? aux}) {
     final n = _curve.n;
     final g = _curve.G;
     var dp = d;
@@ -169,7 +174,9 @@ class XprsCrypto {
 
   /// Verify a standard BIP-340 [sig] (64 bytes) on the 32-byte [m] for x-only
   /// [pubXonly] (XPRS.md 6.1.3).
-  static bool bip340Verify(Uint8List m, Uint8List sig, Uint8List pubXonly) {
+  static bool bip340Verify(Uint8List m, Uint8List sig, Uint8List pubXonly) =>
+      DiagOps.time('bip340Verify', () => _diagbip340Verify(m, sig, pubXonly));
+  static bool _diagbip340Verify(Uint8List m, Uint8List sig, Uint8List pubXonly) {
     try {
       if (sig.length != 64 || pubXonly.length != 32 || m.length != 32) {
         return false;
@@ -198,7 +205,9 @@ class XprsCrypto {
   }
 
   /// Verify a 48-byte signature [sig] on digest [m] for x-only pubkey [pubXonly].
-  static bool verify(Uint8List m, Uint8List sig, Uint8List pubXonly) {
+  static bool verify(Uint8List m, Uint8List sig, Uint8List pubXonly) =>
+      DiagOps.time('verify', () => _diagverify(m, sig, pubXonly));
+  static bool _diagverify(Uint8List m, Uint8List sig, Uint8List pubXonly) {
     try {
       if (sig.length != 48 || pubXonly.length != 32) return false;
       final n = _curve.n;
@@ -281,7 +290,9 @@ class XprsCrypto {
   static bool hasShared(BigInt d, Uint8List pubXonly) =>
       _ecdhCache.containsKey('${_scalarTag(d)}:${_hexOf(pubXonly)}');
 
-  static Uint8List? _ecdhKey(BigInt d, Uint8List pubXonly) {
+  static Uint8List? _ecdhKey(BigInt d, Uint8List pubXonly) =>
+      DiagOps.time('_ecdhKey', () => _diagecdhKey(d, pubXonly));
+  static Uint8List? _diagecdhKey(BigInt d, Uint8List pubXonly) {
     // Discriminate our scalar by a DIGEST, never by hashCode: a hashCode
     // collision between two different private keys would silently cross-wire
     // encryption keys. The digest also keeps the raw scalar out of a long-lived
