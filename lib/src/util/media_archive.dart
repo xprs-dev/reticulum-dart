@@ -1153,15 +1153,34 @@ class MediaArchive {
 
   /// Bump last-accessed without reading the blob (e.g. a token was seen
   /// on-air and the bytes are already here).
+  ///
+  /// Written two seconds later, together with the others looked at meanwhile:
+  /// a commit for each picture drawn cost more than reading it, and the next
+  /// read began with nothing in memory (70 ms, a phone, 2027-01-02). Whatever
+  /// goes by time of use writes them first ([_writeSeen]).
   void touch(String tokenOrSha256) {
     final key = _keyOf(tokenOrSha256);
-    final db = _ensureDb();
-    if (key == null || db == null) return;
+    if (key == null || _ensureDb() == null) return;
+    _seen[key] = DateTime.now().millisecondsSinceEpoch;
+    _seenSoon ??= Timer(const Duration(seconds: 2), _writeSeen);
+  }
+
+  final Map<String, int> _seen = {};
+  Timer? _seenSoon;
+
+  void _writeSeen() {
+    _seenSoon?.cancel();
+    _seenSoon = null;
+    final db = _db;
+    if (_seen.isEmpty || db == null) return;
+    final seen = Map.of(_seen);
+    _seen.clear();
     try {
-      db.execute('UPDATE media SET last_seen=? WHERE sha256=?', [
-        DateTime.now().millisecondsSinceEpoch,
-        key,
-      ]);
+      db.transaction(() {
+        for (final e in seen.entries) {
+          db.execute('UPDATE media SET last_seen=? WHERE sha256=?', [e.value, e.key]);
+        }
+      });
     } catch (e) {
       debugPrint('MediaArchive: touch failed: $e');
     }
@@ -1211,7 +1230,7 @@ class MediaArchive {
         description: r['description'] as String?,
         tags: tags,
         firstSeenMs: r['first_seen'] as int,
-        lastSeenMs: r['last_seen'] as int,
+        lastSeenMs: _seen[key] ?? r['last_seen'] as int,
         size: r['size'] as int,
         hasScreenshot: (r['has_shot'] as int) != 0,
         folder: r['folder'] as String?,
@@ -1331,6 +1350,7 @@ class MediaArchive {
   List<MediaMeta> list({int offset = 0, int limit = 100}) {
     final db = _ensureDb();
     if (db == null) return const [];
+    _writeSeen();
     try {
       final rows = db.select(
         'SELECT sha256 FROM media ORDER BY last_seen DESC LIMIT ? OFFSET ?',
@@ -1415,6 +1435,7 @@ class MediaArchive {
   }) {
     final db = _ensureDb();
     if (db == null) return const [];
+    _writeSeen();
     try {
       final rows = db.select(
         "SELECT sha256 FROM media WHERE COALESCE(parent,'')=? "
@@ -1526,6 +1547,7 @@ class MediaArchive {
   void prune({int maxAgeMs = 365 * 24 * 60 * 60 * 1000, int maxCount = 10000}) {
     final db = _ensureDb();
     if (db == null) return;
+    _writeSeen();
     try {
       final cutoff = DateTime.now().millisecondsSinceEpoch - maxAgeMs;
       _deleteAll(db, [
@@ -1544,6 +1566,7 @@ class MediaArchive {
 
   /// Close the database (tests / teardown).
   void close() {
+    _writeSeen();
     // Its worker, when it has one, ends with it.
     final f = offThread;
     if (f != null) unawaited(f(this, 'close', null).catchError((_) => null));
